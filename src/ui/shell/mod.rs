@@ -7,6 +7,7 @@ mod toolbar;
 
 impl DevKits {
     pub(super) fn show_shell(&mut self, ctx: &egui::Context) {
+        self.handle_shortcuts(ctx);
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
             .show(ctx, |ui| {
@@ -34,6 +35,7 @@ impl DevKits {
                             Tool::Keygen => self.keygen.ui(ui),
                             Tool::Base64 => self.base64.ui(ui),
                             Tool::TextDiff => self.text_diff.ui(ui),
+                            Tool::Settings => self.settings_ui(ui),
                         }
                     });
             });

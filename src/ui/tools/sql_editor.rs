@@ -120,7 +120,7 @@ impl DevKits {
                         "{} Beautify",
                         icons::BRACKETS_CURLY
                     )))
-                    .on_hover_text("Ctrl/Cmd + Enter")
+                    .on_hover_text(self.shortcuts.format_hint())
                     .clicked()
                 {
                     self.sql_action(Action::Format);
@@ -204,6 +204,7 @@ impl DevKits {
             &mut self.docs[2].input,
             "sql",
             layout,
+            self.word_wrap[2],
         );
         if response.changed() {
             self.docs[2].message.clear();
@@ -231,9 +232,6 @@ impl DevKits {
                 ui.close_menu();
             }
         });
-        if ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Enter)) {
-            self.sql_action(Action::Format);
-        }
     }
 }
 

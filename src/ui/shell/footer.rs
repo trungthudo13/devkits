@@ -19,7 +19,7 @@ impl DevKits {
                         if self.tool.lang().is_some() {
                             ui.colored_label(
                                 design::colors(ui).muted,
-                                "Ctrl/Cmd + Enter to format",
+                                self.shortcuts.format_hint(),
                             );
                         }
                     });

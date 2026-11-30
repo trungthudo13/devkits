@@ -21,7 +21,10 @@ pub fn run() -> eframe::Result {
             cc.egui_ctx.set_fonts(font_definitions());
             cc.egui_ctx.set_theme(egui::ThemePreference::System);
             configure_typography(&cc.egui_ctx);
-            Ok(Box::new(DevKits::default()))
+            Ok(Box::new(DevKits {
+                shortcuts: shortcuts::Shortcuts::load(),
+                ..Default::default()
+            }))
         }),
     )
 }

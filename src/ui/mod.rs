@@ -13,6 +13,7 @@ mod navigation;
 #[cfg(debug_assertions)]
 mod preview;
 mod shell;
+mod shortcuts;
 mod tools;
 pub use bootstrap::run;
 use navigation::Tool;
@@ -26,6 +27,10 @@ struct Document {
 }
 struct DevKits {
     tool: Tool,
+    shortcuts: shortcuts::Shortcuts,
+    shortcut_edit: Option<usize>,
+    settings_message: String,
+    word_wrap: [bool; 3],
     #[cfg(target_os = "linux")]
     ime: ime::LinuxIme,
     search: String,
@@ -61,6 +66,10 @@ impl Default for DevKits {
     fn default() -> Self {
         Self {
             tool: Tool::Json,
+            shortcuts: Default::default(),
+            shortcut_edit: None,
+            settings_message: String::new(),
+            word_wrap: [false; 3],
             #[cfg(target_os = "linux")]
             ime: ime::LinuxIme::default(),
             search: String::new(),

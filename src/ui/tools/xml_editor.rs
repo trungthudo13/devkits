@@ -115,7 +115,7 @@ impl DevKits {
             |ui| {
                 if ui
                     .add(egui::Button::new(format!("{} Format", icons::CODE)))
-                    .on_hover_text("Ctrl/Cmd + Enter")
+                    .on_hover_text(self.shortcuts.format_hint())
                     .clicked()
                 {
                     self.xml_action(Action::Format);
@@ -184,6 +184,7 @@ impl DevKits {
             &mut self.docs[1].input,
             "xml",
             layout,
+            self.word_wrap[1],
         );
         if response.changed() {
             self.docs[1].message.clear();
@@ -215,9 +216,6 @@ impl DevKits {
                 ui.close_menu();
             }
         });
-        if ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Enter)) {
-            self.xml_action(Action::Format);
-        }
     }
 }
 

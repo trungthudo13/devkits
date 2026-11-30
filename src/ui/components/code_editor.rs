@@ -8,12 +8,14 @@ pub fn code_editor(
     text: &mut String,
     language: &str,
     layout: fn(&str, bool) -> LayoutJob,
+    word_wrap: bool,
 ) -> egui::Response {
     editor_with_folds(
         ui,
         text,
         language,
         layout,
+        word_wrap,
         &[],
         &mut std::collections::BTreeSet::new(),
     )
@@ -24,12 +26,13 @@ pub fn editor_with_folds(
     text: &mut String,
     language: &str,
     layout: fn(&str, bool) -> LayoutJob,
+    word_wrap: bool,
     ranges: &[(usize, usize)],
     collapsed: &mut std::collections::BTreeSet<usize>,
 ) -> egui::Response {
     let height = ui.available_height();
     let width = ui.available_width();
-    egui::ScrollArea::both()
+    egui::ScrollArea::new([!word_wrap, true])
         .id_salt((language, "code-scroll"))
         .auto_shrink([false, false])
         .show(ui, |ui| {
@@ -37,11 +40,11 @@ pub fn editor_with_folds(
                 ui.spacing_mut().item_spacing.x = 0.;
                 let (gutter, _) =
                     ui.allocate_exact_size(egui::vec2(48., height), egui::Sense::hover());
-                let mut layouter = |ui: &egui::Ui, text: &str, _: f32| {
+                let mut layouter = |ui: &egui::Ui, text: &str, wrap_width: f32| {
                     let key = egui::util::hash((text, ui.visuals().dark_mode));
                     let id = egui::Id::new((language, "highlight-cache"));
                     let cached = ui.ctx().data_mut(|d| d.get_temp::<(u64, LayoutJob)>(id));
-                    let job = match cached {
+                    let mut job = match cached {
                         Some((old, job)) if old == key => job,
                         _ => {
                             let mut job = layout(text, ui.visuals().dark_mode);
@@ -66,6 +69,7 @@ pub fn editor_with_folds(
                             job
                         }
                     };
+                    job.wrap.max_width = if word_wrap { wrap_width } else { f32::INFINITY };
                     ui.fonts(|f| f.layout_job(job))
                 };
                 // Reserve paint order before TextEdit; decoration geometry is known
@@ -108,7 +112,14 @@ pub fn editor_with_folds(
                     ui.input_mut(|input| input.events = events);
                 }
                 let number_color = crate::ui::design::colors(ui).muted;
+                let mut line_rows = vec![0];
                 for (index, row) in output.galley.rows.iter().enumerate() {
+                    if row.ends_with_newline && index + 1 < output.galley.rows.len() {
+                        line_rows.push(index + 1);
+                    }
+                }
+                for (index, &row_index) in line_rows.iter().enumerate() {
+                    let row = &output.galley.rows[row_index];
                     let y = output.galley_pos.y + row.rect.top();
                     if y + LINE_HEIGHT < ui.clip_rect().top() || y > ui.clip_rect().bottom() {
                         continue;
@@ -122,7 +133,10 @@ pub fn editor_with_folds(
                     );
                 }
                 for &(start, _) in ranges {
-                    if let Some(row) = output.galley.rows.get(start) {
+                    if let Some(row) = line_rows
+                        .get(start)
+                        .and_then(|&i| output.galley.rows.get(i))
+                    {
                         let y = output.galley_pos.y + row.rect.top();
                         let rect = egui::Rect::from_min_size(
                             egui::pos2(gutter.right() - 15., y),
@@ -146,7 +160,10 @@ pub fn editor_with_folds(
                 let character_width =
                     ui.fonts(|f| f.glyph_width(&FontId::monospace(FONT_SIZE), ' '));
                 for (index, line) in text.lines().enumerate() {
-                    let Some(row) = output.galley.rows.get(index) else {
+                    let Some(row) = line_rows
+                        .get(index)
+                        .and_then(|&i| output.galley.rows.get(i))
+                    else {
                         break;
                     };
                     let y = output.galley_pos.y + row.rect.top();
@@ -192,6 +209,65 @@ pub fn editor_with_folds(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn wrapping_reflows_without_changing_source_or_logical_line_numbers() {
+        let ctx = egui::Context::default();
+        let original = format!("{}\nsecond line", "Tiếng Việt long text ".repeat(20));
+        let mut source = original.clone();
+        let mut counts = Vec::new();
+        for wrap in [false, true, false] {
+            let output = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(360., 500.),
+                    )),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        code_editor(
+                            ui,
+                            &mut source,
+                            "test-wrap",
+                            |text, _| {
+                                LayoutJob::simple(
+                                    text.into(),
+                                    FontId::monospace(FONT_SIZE),
+                                    egui::Color32::WHITE,
+                                    f32::INFINITY,
+                                )
+                            },
+                            wrap,
+                        );
+                    });
+                },
+            );
+            let galley = output
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.job.text == original => Some(&t.galley),
+                    _ => None,
+                })
+                .expect("code text");
+            counts.push(galley.rows.len());
+            assert_eq!(
+                galley.rows.iter().filter(|r| r.ends_with_newline).count(),
+                1
+            );
+            assert_eq!(source, original);
+            for number in ["1", "2"] {
+                assert!(output.shapes.iter().any(
+                    |s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.job.text == number)
+                ));
+            }
+        }
+        assert_eq!(counts[0], 2);
+        assert!(counts[1] > 2);
+        assert_eq!(counts[2], 2);
+    }
+
     fn type_at(
         source: &str,
         cursor: usize,
@@ -214,14 +290,20 @@ mod tests {
         let render = |ctx: &egui::Context, text: &mut String| {
             egui::CentralPanel::default()
                 .show(ctx, |ui| {
-                    code_editor(ui, text, language, |text, _| {
-                        LayoutJob::simple(
-                            text.into(),
-                            FontId::monospace(FONT_SIZE),
-                            egui::Color32::WHITE,
-                            f32::INFINITY,
-                        )
-                    })
+                    code_editor(
+                        ui,
+                        text,
+                        language,
+                        |text, _| {
+                            LayoutJob::simple(
+                                text.into(),
+                                FontId::monospace(FONT_SIZE),
+                                egui::Color32::WHITE,
+                                f32::INFINITY,
+                            )
+                        },
+                        false,
+                    )
                     .id
                 })
                 .inner
@@ -380,7 +462,8 @@ mod tests {
         for _ in 0..3 {
             last = Some(ctx.run(egui::RawInput::default(), |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    let response = code_editor(ui, &mut text, "json", |_, _| LayoutJob::default());
+                    let response =
+                        code_editor(ui, &mut text, "json", |_, _| LayoutJob::default(), false);
                     response.request_focus();
                 });
             }));
@@ -453,6 +536,7 @@ mod tests {
                                     f32::INFINITY,
                                 )
                             },
+                            false,
                             &[(0, 2)],
                             &mut collapsed,
                         );

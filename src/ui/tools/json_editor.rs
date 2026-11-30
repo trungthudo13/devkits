@@ -230,7 +230,7 @@ impl DevKits {
                         "{} Format",
                         icons::BRACKETS_CURLY
                     )))
-                    .on_hover_text("Ctrl/Cmd + Enter")
+                    .on_hover_text(self.shortcuts.format_hint())
                     .clicked()
                 {
                     self.json_action(Action::Format);
@@ -319,13 +319,14 @@ impl DevKits {
                 &mut self.docs[0].input,
                 "json",
                 layout,
+                self.word_wrap[0],
                 &ranges,
                 &mut self.json_collapsed,
             )
         } else {
             let lines: Vec<_> = self.docs[0].input.split('\n').collect();
             let rows = visible_rows(lines.len(), &ranges, &self.json_collapsed);
-            egui::ScrollArea::both()
+            egui::ScrollArea::new([!self.word_wrap[0], true])
                 .id_salt("json-folded-scroll")
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
@@ -375,6 +376,11 @@ impl DevKits {
                                 if ui
                                     .add(
                                         egui::Label::new(layout(&line, ui.visuals().dark_mode))
+                                            .wrap_mode(if self.word_wrap[0] {
+                                                egui::TextWrapMode::Wrap
+                                            } else {
+                                                egui::TextWrapMode::Extend
+                                            })
                                             .sense(egui::Sense::click()),
                                     )
                                     .on_hover_text("Click code to expand all blocks and edit")
@@ -390,6 +396,11 @@ impl DevKits {
                                             lines[row],
                                             ui.visuals().dark_mode,
                                         ))
+                                        .wrap_mode(if self.word_wrap[0] {
+                                            egui::TextWrapMode::Wrap
+                                        } else {
+                                            egui::TextWrapMode::Extend
+                                        })
                                         .sense(egui::Sense::click()),
                                     )
                                     .on_hover_text("Click code to expand all blocks and edit")
@@ -448,9 +459,6 @@ impl DevKits {
                 ui.close_menu();
             }
         });
-        if ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Enter)) {
-            self.json_action(Action::Format);
-        }
     }
 }
 

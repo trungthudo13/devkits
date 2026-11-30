@@ -8,6 +8,7 @@ pub mod ime;
 pub(crate) mod pdf;
 pub(crate) mod process;
 pub(crate) mod random;
+pub mod settings;
 pub(crate) mod workspace;
 
 pub(crate) mod sops;

@@ -12,9 +12,10 @@ pub(super) enum Tool {
     Keygen,
     Base64,
     TextDiff,
+    Settings,
 }
 impl Tool {
-    pub(super) const ALL: [Self; 11] = [
+    pub(super) const ALL: [Self; 12] = [
         Self::Json,
         Self::Sql,
         Self::Xml,
@@ -26,6 +27,7 @@ impl Tool {
         Self::Cryptographic,
         Self::Keygen,
         Self::Base64,
+        Self::Settings,
     ];
     pub(super) fn title(self) -> &'static str {
         match self {
@@ -40,10 +42,12 @@ impl Tool {
             Self::Keygen => "Keygen",
             Self::Base64 => "Base64",
             Self::TextDiff => "Text Diff",
+            Self::Settings => "Settings",
         }
     }
     pub(super) fn description(self) -> &'static str {
         match self {
+            Self::Settings => "Customize keyboard shortcuts.",
             Self::Json => "Format, validate and explore JSON documents.",
             Self::Xml => "Format and validate XML documents.",
             Self::Sql => "Format SQL and check syntax across dialects.",
@@ -72,6 +76,7 @@ impl Tool {
             Self::Keygen => icons::KEY,
             Self::Base64 => icons::CODE,
             Self::TextDiff => icons::GIT_DIFF,
+            Self::Settings => icons::GEAR,
         }
     }
     pub(super) fn lang(self) -> Option<Language> {
