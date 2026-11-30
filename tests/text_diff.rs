@@ -101,7 +101,7 @@ fn oracle_lcs(a: &[usize], b: &[usize]) -> usize {
 }
 
 #[test]
-fn stack_lcs_matches_an_independent_oracle_for_repeated_lines() {
+fn myers_matches_an_independent_oracle_for_repeated_lines() {
     let mut samples = vec![vec![]];
     for len in 1..=4 {
         for mut value in 0..3usize.pow(len) {
@@ -153,4 +153,90 @@ fn resource_limits_return_errors_instead_of_partial_results() {
         .map(|n| format!("{n}\n"))
         .collect::<String>();
     assert!(compare(&left, &right).unwrap_err().contains("50 million"));
+}
+
+#[test]
+fn character_highlights_find_separate_edits_on_utf8_boundaries() {
+    let result = check(
+        "port = 3001; // Tiếng Việt 🙂\n",
+        "port = 3000; // Tiếng Việt 🙃\n",
+        1,
+        1,
+        0,
+    );
+    for (line, expected) in [
+        (result.rows[0].compare.as_ref().unwrap(), vec!["1", "🙂"]),
+        (result.rows[0].original.as_ref().unwrap(), vec!["0", "🙃"]),
+    ] {
+        let changed: Vec<_> = line
+            .changes
+            .iter()
+            .map(|range| &line.text[range.clone()])
+            .collect();
+        assert_eq!(changed, expected);
+    }
+    let ending = check("same", "same\n", 1, 1, 0);
+    assert!(ending.rows[0].compare.as_ref().unwrap().changes.is_empty());
+    assert!(ending.rows[0].original.as_ref().unwrap().changes.is_empty());
+}
+
+#[test]
+fn character_edits_match_an_independent_unicode_oracle() {
+    let mut samples = vec![vec![]];
+    for len in 1..=3 {
+        for mut value in 0..3usize.pow(len) {
+            let mut sequence = Vec::new();
+            for _ in 0..len {
+                sequence.push(value % 3);
+                value /= 3;
+            }
+            samples.push(sequence);
+        }
+    }
+    for a in &samples {
+        for b in &samples {
+            let text =
+                |s: &[usize]| s.iter().map(|&i| ['a', 'ệ', '🙂'][i]).collect::<String>() + "\n";
+            let result = compare(&text(a), &text(b)).unwrap();
+            let row = &result.rows[0];
+            for (line, length) in [
+                (row.compare.as_ref().unwrap(), a.len()),
+                (row.original.as_ref().unwrap(), b.len()),
+            ] {
+                let edits: usize = line
+                    .changes
+                    .iter()
+                    .map(|range| line.text[range.clone()].chars().count())
+                    .sum();
+                assert_eq!(length - edits, oracle_lcs(a, b));
+            }
+        }
+    }
+}
+
+#[test]
+fn many_small_edits_in_large_files_stay_within_the_work_budget() {
+    let original = (0..40_000)
+        .map(|n| format!("line {n}\n"))
+        .collect::<String>();
+    let changed = (0..40_000)
+        .map(|n| {
+            if n % 1000 == 500 {
+                format!("line {n} edited\n")
+            } else {
+                format!("line {n}\n")
+            }
+        })
+        .collect::<String>();
+    check(&changed, &original, 40, 40, 39_960);
+}
+
+#[test]
+fn obsolete_comparisons_can_be_cancelled() {
+    let cancelled = std::sync::atomic::AtomicBool::new(true);
+    assert!(
+        self_devkits::business::text_diff::compare_cancellable("new", "old", &cancelled)
+            .unwrap_err()
+            .contains("cancelled")
+    );
 }

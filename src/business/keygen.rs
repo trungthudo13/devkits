@@ -59,5 +59,5 @@ pub fn aes_key() -> Result<String, String> {
     crate::adapter::random::secure_rng()
         .try_fill_bytes(key.as_mut())
         .map_err(|_| "Operating-system randomness is unavailable.")?;
-    Ok(STANDARD.encode(key.as_ref()))
+    Ok(STANDARD.encode(&key[..]))
 }

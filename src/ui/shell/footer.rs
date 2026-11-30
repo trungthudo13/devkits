@@ -16,7 +16,7 @@ impl DevKits {
                             design::colors(ui).muted,
                             concat!("v", env!("CARGO_PKG_VERSION")),
                         );
-                        if self.tool.lang().is_some() {
+                        if self.screen == Screen::Home && self.tool.lang().is_some() {
                             ui.colored_label(
                                 design::colors(ui).muted,
                                 self.shortcuts.format_hint(),

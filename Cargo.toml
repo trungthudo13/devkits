@@ -1,6 +1,6 @@
 [package]
 name = "self-devkits"
-version = "0.1.2"
+version = "1.0.1"
 edition = "2021"
 description = "Offline native developer utilities"
 license = "MIT"
@@ -9,7 +9,7 @@ license = "MIT"
 ab_glyph = "0.2"
 aes-gcm = "0.10.3"
 argon2 = "0.5.3"
-age = { version = "0.11.2", default-features = false, features = ["armor"] }
+age = { version = "0.12.1", default-features = false, features = ["armor"] }
 base64 = "0.22"
 md-5 = "0.10"
 sha2 = "0.10"
@@ -29,6 +29,9 @@ rand = "0.8"
 qrcode = "0.14"
 image = { version = "0.25", default-features = false, features = ["png"] }
 rfd = "0.15"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+winit = { version = "0.30", default-features = false, features = ["x11"] }
 
 [dev-dependencies]
 rqrr = "0.10"

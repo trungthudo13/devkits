@@ -1,6 +1,7 @@
 //! Application rules and use cases. No UI types or native dialogs.
 pub mod cryptographic;
 pub mod documents;
+pub mod env_diff;
 pub mod keygen;
 pub mod password;
 pub mod pdf;

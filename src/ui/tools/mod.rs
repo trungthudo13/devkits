@@ -1,4 +1,5 @@
 use super::*;
+pub(super) mod env_diff;
 pub(super) mod json_editor;
 mod password;
 pub(super) mod pdf_editor;

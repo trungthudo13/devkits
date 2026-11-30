@@ -1,4 +1,42 @@
 use super::*;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Screen {
+    #[default]
+    Home,
+    Settings,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum SettingsSection {
+    #[default]
+    KeyboardShortcuts,
+}
+
+impl SettingsSection {
+    pub(super) const ALL: [Self; 1] = [Self::KeyboardShortcuts];
+
+    pub(super) fn title(self) -> &'static str {
+        match self {
+            Self::KeyboardShortcuts => "Keyboard Shortcuts",
+        }
+    }
+
+    pub(super) fn description(self) -> &'static str {
+        match self {
+            Self::KeyboardShortcuts => {
+                "Customize keyboard shortcuts for the JSON, SQL and XML editors."
+            }
+        }
+    }
+
+    pub(super) fn icon(self) -> &'static str {
+        match self {
+            Self::KeyboardShortcuts => icons::KEYBOARD,
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Tool {
     Json,
@@ -12,7 +50,7 @@ pub(super) enum Tool {
     Keygen,
     Base64,
     TextDiff,
-    Settings,
+    EnvDiff,
 }
 impl Tool {
     pub(super) const ALL: [Self; 12] = [
@@ -21,13 +59,13 @@ impl Tool {
         Self::Xml,
         Self::Regex,
         Self::TextDiff,
+        Self::EnvDiff,
         Self::Password,
         Self::Qr,
         Self::Pdf,
         Self::Cryptographic,
         Self::Keygen,
         Self::Base64,
-        Self::Settings,
     ];
     pub(super) fn title(self) -> &'static str {
         match self {
@@ -42,12 +80,11 @@ impl Tool {
             Self::Keygen => "Keygen",
             Self::Base64 => "Base64",
             Self::TextDiff => "Text Diff",
-            Self::Settings => "Settings",
+            Self::EnvDiff => "Env Diff",
         }
     }
     pub(super) fn description(self) -> &'static str {
         match self {
-            Self::Settings => "Customize keyboard shortcuts.",
             Self::Json => "Format, validate and explore JSON documents.",
             Self::Xml => "Format and validate XML documents.",
             Self::Sql => "Format SQL and check syntax across dialects.",
@@ -60,6 +97,9 @@ impl Tool {
             Self::Base64 => "Encode, decode and generate Base64 encryption keys.",
             Self::TextDiff => {
                 "Compare text lines with additions on the left and removals on the right."
+            }
+            Self::EnvDiff => {
+                "Compare two environment files and choose or edit each resulting value."
             }
         }
     }
@@ -76,7 +116,7 @@ impl Tool {
             Self::Keygen => icons::KEY,
             Self::Base64 => icons::CODE,
             Self::TextDiff => icons::GIT_DIFF,
-            Self::Settings => icons::GEAR,
+            Self::EnvDiff => icons::LIST_CHECKS,
         }
     }
     pub(super) fn lang(self) -> Option<Language> {

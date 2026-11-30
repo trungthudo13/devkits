@@ -10,7 +10,8 @@ An offline desktop toolbox for developers, built with **Rust and egui/eframe**. 
 | XML Editor | Format, minify, validate well-formedness, syntax highlighting |
 | SQL Editor | Format, minify, syntax checking, keyword capitalization, alias alignment |
 | Regex Editor | Live matching, capture groups, substitution and extraction |
-| Text Diff | Compare text lines side by side, highlight additions and removals |
+| Text Diff | Edit both sides with live Myers diff and character highlights |
+| Env Diff | Compare two `.env` / properties files, select source values, edit and copy the reconciled env |
 | Cryptographic | MD5, SHA-256, SHA-512, Argon2id hash/verify; AES-256-GCM, RSA-OAEP-SHA256 age and SOPS + age encrypt/decrypt |
 | Base64 | UTF-8 encode/decode, standard/URL-safe alphabets, random `ENCRYPTION_KEY_BASE64` generation |
 | Keygen | RSA 2048/3072/4096-bit PEM keypairs, age X25519 identities/recipients, AES-256 Base64 keys |
@@ -22,13 +23,25 @@ Editors support UTF-8 files, clipboard operations, sample data, line numbers and
 
 JSON Editor checks `{}`, `()`, `""` and `[]` pairs as you edit using a stack (iterative Depth-First Search). It reports missing or mismatched delimiters with line and column positions, ignoring brackets inside double-quoted strings and handling escaped quotes. “Delimiters balanced” describes pairing only; **Validate JSON** still checks full JSON syntax, which does not allow parentheses outside strings.
 
-Open **Text Diff** and enter or load the compared/new text in **Compare — Left** and the original in **Original — Right**. Each side has Open, Paste and Copy; copying retains the exact source. **Compare** switches the same two sections to an aligned view: green `+` lines were added on the left, red `−` lines were removed from the original on the right. Changed lines show both colors, with gaps where only one side has a line. Vertical scrolling is shared and horizontal scrolling is independent. **Edit** returns to the source texts; **Example** loads a sample and **Clear** resets both sides.
+Open **Text Diff** and enter or load the compared/new text in **Compare — Left** and the original in **Original — Right**. Both panes stay editable, including while a comparison is running. Diff updates automatically 500 ms after the last edit to either side; **Compare** runs it immediately. Each side has Open, Paste and Copy; copying retains the exact source. Green `+` lines were added on the left, red `−` lines were removed from the original on the right, and stronger highlights identify changed characters within a line. Gaps align matching lines without adding characters to either source. Vertical scrolling is shared and horizontal scrolling is independent. **Example** loads a sample and **Clear** resets both sides.
 
-Text Diff compares whole lines using an explicit stack and iterative Hirschberg LCS, so inserting a line does not mark all following lines as changed. Case, spaces, tabs, blank lines and Unicode are significant. LF and CRLF are treated as equivalent without modifying source text; lone CR characters remain significant and are displayed as `\r`. A changed final newline is marked with `No newline at end of file`. Comparison runs in the background, with editing disabled until it finishes. Each side accepts up to 2 MiB; unusually complex comparisons that would exceed 50 million line comparisons return an error and keep both source texts.
+Text Diff uses linear-space Myers with an explicit stack to align lines, then compares Unicode characters within changed line pairs. Inserting a line does not mark all following lines as changed. Case, spaces, tabs, blank lines and Unicode are significant. LF and CRLF are treated as equivalent without modifying source text; lone CR characters remain significant and the pane displays a `Contains \r` notice. A changed final newline is marked with `No newline at end of file`. Comparisons run in the background; new edits cancel obsolete work, and results from an older revision are discarded. Comparisons support up to 2 MiB per side and a shared budget of 50 million line/character comparison steps; errors keep both source texts editable.
 
 The OS manages the title bar, window buttons, dragging, resizing, borders, corners and shadows. On macOS this restores the standard system window controls. Sidebar visibility, Always on top and Light/Dark/System theme choices are available in the application toolbar.
 
+The icon at the far right of that toolbar opens **Settings**. The Settings sidebar lists **Keyboard Shortcuts**, where editor bindings can be changed or restored to defaults. In Settings, the toolbar icon changes to **Home**; it returns to the previously selected tool with its inputs, search and sidebar state preserved.
+
 The UI follows the system light/dark preference and uses egui's default widget colors. Content widgets are rendered by egui, not native AppKit/Win32 controls. UI and editor fonts are loaded from the OS: SF/SF Mono on macOS (Helvetica/Menlo fallback), Segoe UI/Consolas on Windows, and Fontconfig sans-serif/monospace on Linux. Body text, buttons and monospace fields use 14 pt; headings remain 18 pt. Code rows and navigation text use a 21 pt line height. Navigation items are left-aligned with 1 pt top/bottom margins, 4 pt top/bottom padding, square corners and 1 pt hover/selection borders. Bundled fonts, including Noto Sans Mono, remain as fallbacks for missing fonts or glyphs; Phosphor icons are preserved. Font changes take effect after restarting the app.
+
+## Env Diff
+
+Open **Env Diff** and drop files onto the window, or click **Browse file 1**, then **Browse file 2**. Dropping one file fills File 1, and the next fills File 2. Dropping two files together loads them as File 1 and File 2 in the order supplied by the operating system. Once both files are loaded, another drop starts a new comparison from File 1. A two-file drop always starts a new pair; drops containing more than two files are rejected. The four columns are **Key**, **File 1**, **File 2**, and the editable **Result**. All keys from either file are included, keeping File 1's order and appending keys found only in File 2. Missing values appear blank. Every row defaults to File 1, including an empty Result for keys absent from File 1. Click a source value's radio button to use it, or type a custom value in Result. **Copy env** copies `key=value` lines using only the Result column, omitting results that are empty, contain only whitespace, or equal unquoted `null` (case-insensitive). Values such as `"null"`, `0`, `false` and other non-null strings are preserved exactly. Values in File 1, File 2 and Result wrap to fit their columns, and row heights grow to show the complete text. Wrapping does not add line breaks to the copied env.
+
+Imports accept UTF-8 text up to 2 MiB per file, including a BOM and CRLF. Blank lines and full-line `#` / `!` comments are ignored. Keys are trimmed; values after the first `=` are preserved literally, including spaces, quotes, `#`, additional `=`, and escape sequences. Variables are not expanded. Duplicate keys use their last value and keep their first position. Invalid lines report their line number and leave the current comparison intact. Selecting a new File 1 starts a new comparison and requires selecting File 2 again. **Clear** resets both files. Hidden `.env` files can be shown through the native file picker's hidden-files option; **All files** also allows names such as `.env.production`.
+
+Browse opens the native picker, reads the selected file and prepares the comparison in a background worker. The app remains responsive while waiting, with a loading indicator and one picker at a time. Canceling the picker keeps the current comparison. Clear or a successful file drop invalidates any pending picker result so it cannot restore stale data.
+
+When both selected files share a name, their labels include the shortest parent-directory suffix that distinguishes them, for example `ABC/.env` and `XYZ/.env`, or `ABC/local/.env` and `XYZ/local/.env`. Hovering a label still shows its full path.
 
 ## Color system
 
@@ -145,6 +158,8 @@ cargo run --locked
 The Cargo package and source binary retain the internal name `self-devkits` for compatibility. The application and installers are branded **DevKits**; the Debian launcher is `devkits`.
 
 Linux includes an egui 0.31 IME compatibility fix for commit-only input from Fcitx5/Unikey. For X11, use a UTF-8 locale and `XMODIFIERS=@im=fcitx` in the application session.
+
+On Linux, DevKits uses X11/XWayland when `DISPLAY` is available to support file drag and drop. With no X11 display it retains native Wayland, where the current window backend does not provide file-drop events; use Browse there.
 
 ## Validate and build
 

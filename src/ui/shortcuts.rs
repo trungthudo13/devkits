@@ -104,7 +104,7 @@ impl Shortcuts {
 }
 impl DevKits {
     pub(super) fn handle_shortcuts(&mut self, ctx: &egui::Context) {
-        if self.tool.lang().is_none() {
+        if self.screen != Screen::Home || self.tool.lang().is_none() {
             return;
         }
         let mut actions = [false; 3];
@@ -157,7 +157,6 @@ impl DevKits {
         };
     }
     pub(super) fn settings_ui(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Keyboard Shortcuts");
         ui.label("Applies to JSON Editor, SQL Editor and XML Editor.");
         ui.label("Choose Change, then press a key combination. Escape cancels.");
         if let Some(index) = self.shortcut_edit {
@@ -400,6 +399,54 @@ mod tests {
                     assert_eq!(ctx.input(|i| i.events.is_empty()), tool.lang().is_some());
                 },
             );
+        }
+    }
+
+    #[test]
+    fn settings_leave_editor_shortcut_events_available_and_preserve_documents() {
+        for tool in [Tool::Json, Tool::Xml, Tool::Sql] {
+            let ctx = egui::Context::default();
+            let mut app = DevKits {
+                screen: Screen::Settings,
+                tool,
+                ..Default::default()
+            };
+            let source = "unchanged source";
+            app.docs[tool.index()].input = source.into();
+            let events: Vec<_> = [
+                (egui::Key::Z, egui::Modifiers::ALT),
+                (
+                    egui::Key::F,
+                    egui::Modifiers {
+                        alt: true,
+                        shift: true,
+                        ..Default::default()
+                    },
+                ),
+                (egui::Key::Enter, egui::Modifiers::COMMAND),
+            ]
+            .into_iter()
+            .map(|(key, modifiers)| egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers,
+            })
+            .collect();
+            let _ = ctx.run(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    app.handle_shortcuts(ctx);
+                    assert_eq!(ctx.input(|input| input.events.len()), 3);
+                },
+            );
+            assert_eq!(app.word_wrap, [false; 3]);
+            assert_eq!(app.docs[tool.index()].input, source);
+            assert!(app.docs[tool.index()].message.is_empty());
         }
     }
 }

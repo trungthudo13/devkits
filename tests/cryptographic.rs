@@ -306,3 +306,15 @@ fn sops_rejects_empty_invalid_keys_and_oversized_input_before_launch() {
     )
     .is_err());
 }
+
+#[test]
+fn decrypts_legacy_age_messages_after_dependency_upgrade() {
+    // Generated with age 0.11.5. This identity is exclusively public test data.
+    let identity = "AGE-SECRET-KEY-1GKGA6RXXC2VU55HSG4VEQH9FJZXH9EDQ80S998NWEMGWEE8LN26QAF7ECM";
+    let recipient = "age17he8a7lg55zp2lejcv9hggaz623mxhm49q9w5jcp6zzcux7zxprq0p9wuc";
+    let ciphertext = "-----BEGIN AGE ENCRYPTED FILE-----\nYWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IFgyNTUxOSBGM21Xc3gxeHBmUnRoekls\nTDhLY05CT3o0anNOam5XQ3lOTWxtMGxFZm5jCjhxdzNhNmFhWmpsQTZqcVVBVXQ3\nbXVxeW1nY0xRaXJVSU5hNEpXM3N5ZlkKLT4gNTUwPlVjZEMtZ3JlYXNlIEB7IXtT\nOVkgUmVXciAoSwp4MVhpMWJKcFAwUHhFZ3dhUkxsTzJaTTVwZnExQnNqUThoNDZi\nZTRpMGpzT29rMlcxdDV6S2psRmdHbi83Q0Q1Ckx0dWhXQQotLS0gZFZZRjJUbmYx\nK1lMNmNieTViS2FyTlUwUXRnRURlS0Y3OUk5UXd0ekVEVQqYby7PAwrjj3WwB6Vn\nndbnM36AptT+rtp7mwKIiNAiitGFQ65i1jBGCDDkJCzbbSbLDzsRvRdOtvv2tcOb\nBnvmJzoOc2aeNA==\n-----END AGE ENCRYPTED FILE-----\n";
+    let expected = "Legacy age 0.11.5: Tiếng Việt 🔐\n";
+    assert_eq!(age_decrypt(ciphertext, identity).unwrap(), expected);
+    let encrypted = age_encrypt(expected, recipient).unwrap();
+    assert_eq!(age_decrypt(&encrypted, identity).unwrap(), expected);
+}

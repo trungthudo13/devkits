@@ -1,7 +1,11 @@
 use super::*;
 impl DevKits {
     pub(super) fn navbar(&mut self, ui: &mut egui::Ui) {
-        if !self.sidebar_open {
+        let open = match self.screen {
+            Screen::Home => self.sidebar_open,
+            Screen::Settings => self.settings_sidebar_open,
+        };
+        if !open {
             return;
         }
         egui::SidePanel::left("sidebar")
@@ -15,6 +19,29 @@ impl DevKits {
             .show_inside(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.;
                 ui.add_space(8.);
+                if self.screen == Screen::Settings {
+                    ui.add_space(4.);
+                    ui.horizontal(|ui| {
+                        ui.add_space(12.);
+                        ui.strong("Settings");
+                    });
+                    ui.add_space(12.);
+                    for section in SettingsSection::ALL {
+                        ui.add_space(1.);
+                        let response = nav_item(
+                            ui,
+                            section.title(),
+                            section.icon(),
+                            self.settings_section == section,
+                        );
+                        ui.add_space(1.);
+                        if response.clicked() {
+                            self.settings_section = section;
+                            self.shortcut_edit = None;
+                        }
+                    }
+                    return;
+                }
                 egui::Frame::new()
                     .inner_margin(egui::Margin::symmetric(4, 0))
                     .show(ui, |ui| {
@@ -34,7 +61,7 @@ impl DevKits {
                     }
                     count += 1;
                     ui.add_space(1.);
-                    let response = nav_item(ui, tool, self.tool == tool);
+                    let response = nav_item(ui, tool.title(), tool.icon(), self.tool == tool);
                     ui.add_space(1.);
                     if response.clicked() {
                         self.tool = tool;
@@ -49,7 +76,7 @@ impl DevKits {
 }
 
 // One focusable hit target; icon and label have independent font metrics.
-fn nav_item(ui: &mut egui::Ui, tool: Tool, selected: bool) -> egui::Response {
+fn nav_item(ui: &mut egui::Ui, label: &str, icon: &str, selected: bool) -> egui::Response {
     let (rect, response) =
         ui.allocate_exact_size(egui::vec2(ui.available_width(), 32.), egui::Sense::click());
     response.widget_info(|| {
@@ -57,7 +84,7 @@ fn nav_item(ui: &mut egui::Ui, tool: Tool, selected: bool) -> egui::Response {
             egui::WidgetType::SelectableLabel,
             ui.is_enabled(),
             selected,
-            tool.title(),
+            label,
         )
     });
     if ui.is_rect_visible(rect) {
@@ -82,13 +109,13 @@ fn nav_item(ui: &mut egui::Ui, tool: Tool, selected: bool) -> egui::Response {
         let font = egui::FontId::proportional(14.);
         let label = ui
             .painter()
-            .layout_no_wrap(tool.title().into(), font.clone(), color);
+            .layout_no_wrap(label.into(), font.clone(), color);
         // Use a shared ascender/descender sample so every label keeps the same
         // baseline, while centering visible letterforms rather than font leading.
         let reference = ui
             .painter()
             .layout_no_wrap("Hg".into(), font.clone(), color);
-        let icon = ui.painter().layout_no_wrap(tool.icon().into(), font, color);
+        let icon = ui.painter().layout_no_wrap(icon.into(), font, color);
         let icon_center = egui::pos2(rect.left() + 8. + 10., rect.center().y);
         let icon_pos = icon_center - icon.mesh_bounds.center().to_vec2();
         let label_pos = egui::pos2(

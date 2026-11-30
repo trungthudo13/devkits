@@ -65,6 +65,21 @@ impl DevKits {
                     self.text_diff
                         .preview(std::env::var("DEVKITS_TEXT_DIFF_MODE").as_deref() == Ok("edit"));
                 }
+                if std::env::var("DEVKITS_CAPTURE_TOOL").as_deref() == Ok("settings") {
+                    self.screen = Screen::Settings;
+                }
+                if std::env::var("DEVKITS_CAPTURE_TOOL").as_deref() == Ok("env-diff") {
+                    self.tool = Tool::EnvDiff;
+                    if let (Some(file1), Some(file2)) = (
+                        std::env::var_os("DEVKITS_ENV_FILE_1"),
+                        std::env::var_os("DEVKITS_ENV_FILE_2"),
+                    ) {
+                        self.env_diff.preview_files(
+                            std::path::Path::new(&file1),
+                            std::path::Path::new(&file2),
+                        );
+                    }
+                }
                 if std::env::var("DEVKITS_CAPTURE_TOOL").as_deref() == Ok("pdf") {
                     self.tool = Tool::Pdf;
                     if let Some(path) = std::env::var_os("DEVKITS_CAPTURE_PDF") {
@@ -73,6 +88,8 @@ impl DevKits {
                 }
                 if std::env::var("DEVKITS_CAPTURE_DARK").is_ok() {
                     ctx.set_theme(egui::ThemePreference::Dark);
+                } else if std::env::var("DEVKITS_CAPTURE_LIGHT").is_ok() {
+                    ctx.set_theme(egui::ThemePreference::Light);
                 }
                 ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
                 self.capture_requested = true;

@@ -23,6 +23,12 @@ impl DevKits {
                     )
                     .show_inside(ui, |ui| {
                         ui.set_clip_rect(ui.clip_rect().intersect(ui.max_rect()));
+                        if self.screen == Screen::Settings {
+                            match self.settings_section {
+                                SettingsSection::KeyboardShortcuts => self.settings_ui(ui),
+                            }
+                            return;
+                        }
                         match self.tool {
                             Tool::Json => self.json_ui(ui),
                             Tool::Xml => self.xml_ui(ui),
@@ -35,7 +41,7 @@ impl DevKits {
                             Tool::Keygen => self.keygen.ui(ui),
                             Tool::Base64 => self.base64.ui(ui),
                             Tool::TextDiff => self.text_diff.ui(ui),
-                            Tool::Settings => self.settings_ui(ui),
+                            Tool::EnvDiff => self.env_diff.ui(ui),
                         }
                     });
             });

@@ -16,7 +16,7 @@ mod shell;
 mod shortcuts;
 mod tools;
 pub use bootstrap::run;
-use navigation::Tool;
+use navigation::{Screen, SettingsSection, Tool};
 use tools::{pdf_editor, regex_editor};
 #[derive(Default)]
 struct Document {
@@ -26,6 +26,9 @@ struct Document {
     error: bool,
 }
 struct DevKits {
+    screen: Screen,
+    settings_section: SettingsSection,
+    settings_sidebar_open: bool,
     tool: Tool,
     shortcuts: shortcuts::Shortcuts,
     shortcut_edit: Option<usize>,
@@ -39,6 +42,7 @@ struct DevKits {
     keygen: tools::keygen::Keygen,
     base64: tools::base64::Base64,
     text_diff: tools::text_diff::TextDiff,
+    env_diff: tools::env_diff::EnvDiff,
     pdf: pdf_editor::PdfEditor,
     json_simple: bool,
     json_collapsed: std::collections::BTreeSet<usize>,
@@ -65,6 +69,9 @@ struct DevKits {
 impl Default for DevKits {
     fn default() -> Self {
         Self {
+            screen: Screen::Home,
+            settings_section: SettingsSection::default(),
+            settings_sidebar_open: true,
             tool: Tool::Json,
             shortcuts: Default::default(),
             shortcut_edit: None,
@@ -78,6 +85,7 @@ impl Default for DevKits {
             keygen: tools::keygen::Keygen::default(),
             base64: tools::base64::Base64::default(),
             text_diff: tools::text_diff::TextDiff::default(),
+            env_diff: tools::env_diff::EnvDiff::default(),
             pdf: pdf_editor::PdfEditor::default(),
             json_simple: false,
             json_collapsed: std::collections::BTreeSet::new(),

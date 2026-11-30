@@ -2,17 +2,19 @@ use super::*;
 impl DevKits {
     pub(super) fn body_header(&mut self, ui: &mut egui::Ui) {
         let panel = egui::TopBottomPanel::top("body-header").show_separator_line(false);
-        let panel = if matches!(
-            self.tool,
-            Tool::Json
-                | Tool::Xml
-                | Tool::Sql
-                | Tool::Regex
-                | Tool::Cryptographic
-                | Tool::Keygen
-                | Tool::Base64
-                | Tool::TextDiff
-        ) {
+        let panel = if self.screen == Screen::Home
+            && matches!(
+                self.tool,
+                Tool::Json
+                    | Tool::Xml
+                    | Tool::Sql
+                    | Tool::Regex
+                    | Tool::Cryptographic
+                    | Tool::Keygen
+                    | Tool::Base64
+                    | Tool::TextDiff
+                    | Tool::EnvDiff
+            ) {
             panel.min_height(0.).default_height(44.)
         } else {
             panel.exact_height(66.)
@@ -29,7 +31,13 @@ impl DevKits {
                 ui.spacing_mut().button_padding = egui::vec2(9., 4.);
                 ui.spacing_mut().interact_size.y =
                     ui.text_style_height(&egui::TextStyle::Button).max(21.) + 8.;
-                if self.tool == Tool::Json {
+                if self.screen == Screen::Settings {
+                    ui.heading(self.settings_section.title());
+                    ui.colored_label(
+                        design::colors(ui).muted,
+                        self.settings_section.description(),
+                    );
+                } else if self.tool == Tool::Json {
                     self.json_toolbar(ui);
                 } else if self.tool == Tool::Xml {
                     self.xml_toolbar(ui);
@@ -45,6 +53,8 @@ impl DevKits {
                     self.base64.toolbar(ui);
                 } else if self.tool == Tool::TextDiff {
                     self.text_diff.toolbar(ui);
+                } else if self.tool == Tool::EnvDiff {
+                    self.env_diff.toolbar(ui);
                 } else {
                     ui.heading(self.tool.title());
                     ui.colored_label(design::colors(ui).muted, self.tool.description());
@@ -68,6 +78,7 @@ mod tests {
             Tool::Keygen,
             Tool::Base64,
             Tool::TextDiff,
+            Tool::EnvDiff,
         ] {
             for width in [600., 780., 1100.] {
                 let ctx = egui::Context::default();

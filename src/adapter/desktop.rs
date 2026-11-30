@@ -5,6 +5,13 @@ pub fn open_source(extension: &str) -> Option<PathBuf> {
         .add_filter("Source", &[extension, "txt"])
         .pick_file()
 }
+pub fn open_env(file_number: usize) -> Option<PathBuf> {
+    rfd::FileDialog::new()
+        .set_title(format!("Env Diff — Select file {file_number}"))
+        .add_filter("Environment / properties", &["env", "properties", "txt"])
+        .add_filter("All files", &["*"])
+        .pick_file()
+}
 pub fn open_pdf() -> Option<PathBuf> {
     rfd::FileDialog::new()
         .add_filter("PDF", &["pdf"])

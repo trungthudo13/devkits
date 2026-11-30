@@ -5,6 +5,7 @@ pub fn run() -> eframe::Result {
         eframe::NativeOptions {
             viewport: egui::ViewportBuilder::default()
                 .with_app_id("devkits")
+                .with_drag_and_drop(true)
                 .with_icon(components::brand::native_icon())
                 .with_inner_size(
                     if cfg!(debug_assertions) && std::env::var_os("DEVKITS_CAPTURE_SMALL").is_some()
@@ -15,6 +16,15 @@ pub fn run() -> eframe::Result {
                     },
                 )
                 .with_min_inner_size([850., 580.]),
+            #[cfg(target_os = "linux")]
+            event_loop_builder: Some(Box::new(|builder| {
+                // Winit 0.30 has file-drop events on X11, but not native Wayland.
+                // Prefer X11/XWayland when available and retain the Wayland fallback.
+                if std::env::var_os("DISPLAY").is_some_and(|display| !display.is_empty()) {
+                    use winit::platform::x11::EventLoopBuilderExtX11;
+                    builder.with_x11();
+                }
+            })),
             ..Default::default()
         },
         Box::new(|cc| {

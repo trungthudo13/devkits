@@ -1,97 +1,125 @@
 use super::{crypto_job, *};
-use egui::{FontId, Rect, Sense, Vec2};
-use self_devkits::business::text_diff::{self, DiffLine, DiffResult};
+use egui::{
+    text::{LayoutJob, TextFormat},
+    FontId, Rect,
+};
+use self_devkits::business::text_diff::{self, DiffResult};
+use std::{
+    ops::Range,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    time::{Duration, Instant},
+};
 
 const ROW_HEIGHT: f32 = 21.;
+const DEBOUNCE: Duration = Duration::from_millis(500);
 const NOTE: &str = "\\ No newline at end of file";
 const COMPARE_EXAMPLE: &str = "Project: DevKits\nStatus: ready\nOwner: Linh\n\nFeature: JSON Editor\nFeature: Text Diff\nNew line: Tiếng Việt\nEnd\nExtra note";
 const ORIGINAL_EXAMPLE: &str = "Project: DevKits\nStatus: draft\nOwner: Linh\nRemove this old line\n\nFeature: JSON Editor\nFeature: Text tools\nEnd\n";
 
-#[derive(Clone, Copy)]
-enum ViewRow {
-    Line(usize),
-    NewlineNote(usize),
+struct LineStyle {
+    row: usize,
+    changed: bool,
+    changes: Vec<Range<usize>>,
+    missing_newline: bool,
 }
-
+#[derive(Default)]
+struct PanePlan {
+    lines: Vec<LineStyle>,
+    rows: usize,
+}
+struct LayoutCache {
+    key: (u64, u64, bool, bool),
+    job: LayoutJob,
+    base: Arc<egui::Galley>,
+    galley: Arc<egui::Galley>,
+}
 #[derive(Default)]
 pub(in crate::ui) struct TextDiff {
     compare: String,
     original: String,
     result: Option<DiffResult>,
-    view_rows: Vec<ViewRow>,
-    comparison: bool,
+    plans: [PanePlan; 2],
+    layouts: [Option<LayoutCache>; 2],
     job: crypto_job::Job<DiffResult>,
+    job_revision: Option<u64>,
+    cancel: Option<Arc<AtomicBool>>,
+    pending: Option<Instant>,
     message: String,
     horizontal: [f32; 2],
-    widths: Option<[f32; 2]>,
+    widths: [f32; 2],
+    line_counts: [usize; 2],
+    lone_cr: [bool; 2],
     revision: u64,
+}
+impl Drop for TextDiff {
+    fn drop(&mut self) {
+        if let Some(cancel) = &self.cancel {
+            cancel.store(true, Ordering::Relaxed);
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
 struct DiffColors {
     added: Color32,
     added_bg: Color32,
+    added_mark: Color32,
     deleted: Color32,
     deleted_bg: Color32,
+    deleted_mark: Color32,
 }
-
 fn diff_colors(dark: bool) -> DiffColors {
     if dark {
         DiffColors {
             added: Color32::from_rgb(119, 224, 147),
             added_bg: Color32::from_rgb(26, 60, 38),
+            added_mark: Color32::from_rgb(42, 103, 60),
             deleted: Color32::from_rgb(255, 135, 135),
             deleted_bg: Color32::from_rgb(70, 32, 36),
+            deleted_mark: Color32::from_rgb(126, 47, 53),
         }
     } else {
         DiffColors {
             added: Color32::from_rgb(18, 115, 50),
             added_bg: Color32::from_rgb(232, 248, 235),
+            added_mark: Color32::from_rgb(170, 229, 184),
             deleted: Color32::from_rgb(180, 34, 34),
             deleted_bg: Color32::from_rgb(255, 235, 235),
+            deleted_mark: Color32::from_rgb(255, 170, 170),
         }
     }
-}
-
-// Keep control characters visible while Copy always retains the original source.
-fn display_line(text: &str) -> String {
-    let mut output = String::new();
-    let mut column = 0;
-    for ch in text.chars() {
-        if ch == '\t' {
-            let spaces = 4 - column % 4;
-            output.extend(std::iter::repeat_n(' ', spaces));
-            column += spaces;
-        } else if ch == '\r' {
-            output.push_str("\\r");
-            column += 2;
-        } else if ch.is_control() {
-            let visible = format!("\\u{{{:x}}}", ch as u32);
-            column += visible.len();
-            output.push_str(&visible);
-        } else {
-            output.push(ch);
-            column += 1;
-        }
-    }
-    output
 }
 
 impl TextDiff {
-    fn invalidate(&mut self) {
-        self.result = None;
-        self.view_rows.clear();
-        self.comparison = false;
-        self.message.clear();
-        self.widths = None;
-        self.horizontal = [0.; 2];
+    fn refresh_metadata(&mut self) {
+        for (side, text) in [&self.compare, &self.original].into_iter().enumerate() {
+            self.line_counts[side] = text.bytes().filter(|&ch| ch == b'\n').count() + 1;
+            self.lone_cr[side] = text.ends_with('\r')
+                || text
+                    .as_bytes()
+                    .windows(2)
+                    .any(|pair| pair[0] == b'\r' && pair[1] != b'\n');
+        }
+    }
+    fn invalidate_at(&mut self, now: Instant) {
         self.revision = self.revision.wrapping_add(1);
+        if let Some(cancel) = &self.cancel {
+            cancel.store(true, Ordering::Relaxed);
+        }
+        self.result = None;
+        self.plans = Default::default();
+        self.message.clear();
+        self.pending = Some(now + DEBOUNCE);
+        self.refresh_metadata();
+    }
+    fn invalidate(&mut self) {
+        self.invalidate_at(Instant::now());
     }
 
     fn replace(&mut self, side: usize, value: String) {
-        if self.job.busy() {
-            return;
-        }
         if value.len() > text_diff::MAX_TEXT {
             self.message = "Each text must be at most 2 MiB. The current text was kept.".into();
             return;
@@ -103,98 +131,126 @@ impl TextDiff {
         }
         self.invalidate();
     }
-
     fn example(&mut self) {
-        if self.job.busy() {
-            return;
-        }
         self.compare = COMPARE_EXAMPLE.into();
         self.original = ORIGINAL_EXAMPLE.into();
         self.invalidate();
     }
-
     fn clear(&mut self) {
-        if self.job.busy() {
-            return;
-        }
         self.compare.clear();
         self.original.clear();
         self.invalidate();
+        self.pending = None;
+        self.horizontal = [0.; 2];
+        self.accept(Ok(DiffResult::default()));
     }
-
-    fn start(&mut self) {
+    fn start_at(&mut self, now: Instant) {
         if self.job.busy() {
+            self.pending = (self.job_revision != Some(self.revision)).then_some(now);
             return;
         }
+        self.pending = None;
         if self.compare.len() > text_diff::MAX_TEXT || self.original.len() > text_diff::MAX_TEXT {
             self.message = "Each text must be at most 2 MiB.".into();
             return;
         }
-        self.invalidate();
-        let compare = self.compare.clone();
-        let original = self.original.clone();
+        self.message.clear();
+        let (compare, original) = (self.compare.clone(), self.original.clone());
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.cancel = Some(cancel.clone());
+        self.job_revision = Some(self.revision);
         self.job
-            .start(move || text_diff::compare(&compare, &original));
+            .start(move || text_diff::compare_cancellable(&compare, &original, &cancel));
+    }
+    fn start(&mut self) {
+        self.start_at(Instant::now());
     }
 
     fn accept(&mut self, result: Result<DiffResult, String>) {
+        self.plans = Default::default();
         match result {
             Ok(result) => {
-                self.view_rows.clear();
-                for (index, row) in result.rows.iter().enumerate() {
-                    self.view_rows.push(ViewRow::Line(index));
-                    if row.compare.as_ref().is_some_and(|line| !line.has_newline)
-                        || row.original.as_ref().is_some_and(|line| !line.has_newline)
+                let mut slot = 0;
+                for row in &result.rows {
+                    let mut note = false;
+                    for (side, line) in [row.compare.as_ref(), row.original.as_ref()]
+                        .into_iter()
+                        .enumerate()
                     {
-                        self.view_rows.push(ViewRow::NewlineNote(index));
+                        if let Some(line) = line {
+                            self.plans[side].lines.push(LineStyle {
+                                row: slot,
+                                changed: row.changed,
+                                changes: line.changes.clone(),
+                                missing_newline: !line.has_newline,
+                            });
+                            note |= !line.has_newline;
+                        }
                     }
+                    slot += 1 + usize::from(note);
+                }
+                for plan in &mut self.plans {
+                    plan.rows = slot;
                 }
                 self.result = Some(result);
-                self.comparison = true;
-                self.widths = None;
-                self.horizontal = [0.; 2];
                 self.message.clear();
+                self.refresh_metadata();
             }
             Err(error) => {
                 self.result = None;
-                self.comparison = false;
                 self.message = error;
             }
         }
+        self.layouts = Default::default();
     }
-
-    fn poll(&mut self, ctx: &egui::Context) {
+    fn poll_at(&mut self, ctx: &egui::Context, now: Instant) {
         if let Some(result) = self.job.poll(ctx) {
-            self.accept(result);
+            let revision = self.job_revision.take();
+            let cancelled = self
+                .cancel
+                .take()
+                .is_some_and(|flag| flag.load(Ordering::Relaxed));
+            if revision == Some(self.revision) && !cancelled {
+                self.accept(result);
+            }
         }
+        if let Some(due) = self.pending {
+            if due <= now {
+                if !self.job.busy() {
+                    self.start_at(now);
+                }
+            } else {
+                ctx.request_repaint_after(due.saturating_duration_since(now));
+            }
+        }
+    }
+    fn poll(&mut self, ctx: &egui::Context) {
+        self.poll_at(ctx, Instant::now());
     }
 
     pub(in crate::ui) fn toolbar(&mut self, ui: &mut egui::Ui) {
         self.poll(ui.ctx());
-        let busy = self.job.busy();
         ui.horizontal_wrapped(|ui| {
-            ui.add_enabled_ui(!busy, |ui| {
-                if ui.button("Compare").clicked() {
-                    self.start();
-                }
-                if ui.selectable_label(!self.comparison, "Edit").clicked() {
-                    self.comparison = false;
-                }
-                if ui.button("Example").clicked() {
-                    self.example();
-                    self.start();
-                }
-                if ui.button("Clear").clicked() {
-                    self.clear();
-                }
-            });
-            if busy || self.job.busy() {
+            if ui.button("Compare").clicked() {
+                self.start();
+            }
+            if ui.button("Example").clicked() {
+                self.example();
+                self.start();
+            }
+            if ui.button("Clear").clicked() {
+                self.clear();
+            }
+            ui.separator();
+            ui.label("Auto compare · 500 ms");
+            if self.job.busy() {
                 ui.spinner();
                 ui.label("Comparing…");
+            } else if self.pending.is_some() {
+                ui.label("Waiting for typing…");
             }
         });
     }
-
     fn pane_header(&mut self, ui: &mut egui::Ui, side: usize) {
         ui.strong(if side == 0 {
             "Compare — Left"
@@ -202,22 +258,20 @@ impl TextDiff {
             "Original — Right"
         });
         ui.horizontal(|ui| {
-            ui.add_enabled_ui(!self.job.busy(), |ui| {
-                if ui.button("Open…").clicked() {
-                    if let Some(path) = desktop::open_source("txt") {
-                        match business::documents::read_source(&path) {
-                            Ok(text) => self.replace(side, text),
-                            Err(error) => self.message = error,
-                        }
-                    }
-                }
-                if ui.button("Paste").clicked() {
-                    match desktop::clipboard_text() {
+            if ui.button("Open…").clicked() {
+                if let Some(path) = desktop::open_source("txt") {
+                    match business::documents::read_source(&path) {
                         Ok(text) => self.replace(side, text),
-                        Err(error) => self.message = format!("Cannot read clipboard: {error}"),
+                        Err(error) => self.message = error,
                     }
                 }
-            });
+            }
+            if ui.button("Paste").clicked() {
+                match desktop::clipboard_text() {
+                    Ok(text) => self.replace(side, text),
+                    Err(error) => self.message = format!("Cannot read clipboard: {error}"),
+                }
+            }
             if ui.button("Copy").clicked() {
                 ui.ctx().copy_text(if side == 0 {
                     self.compare.clone()
@@ -225,31 +279,30 @@ impl TextDiff {
                     self.original.clone()
                 });
             }
+            if self.lone_cr[side] {
+                ui.label("Contains \\r")
+                    .on_hover_text("A carriage return without a following newline is significant.");
+            }
         });
     }
-
     pub(in crate::ui) fn ui(&mut self, ui: &mut egui::Ui) {
         self.poll(ui.ctx());
         let colors = diff_colors(ui.visuals().dark_mode);
-        if self.comparison {
+        ui.horizontal_wrapped(|ui| {
             if let Some(result) = &self.result {
-                ui.horizontal_wrapped(|ui| {
-                    ui.colored_label(colors.added, format!("+ {} added", result.added));
-                    ui.colored_label(colors.deleted, format!("− {} removed", result.deleted));
-                    ui.label(if result.added == 0 && result.deleted == 0 {
-                        "No differences".into()
-                    } else {
-                        format!("{} unchanged", result.unchanged)
-                    });
+                ui.colored_label(colors.added, format!("+ {} added", result.added));
+                ui.colored_label(colors.deleted, format!("− {} removed", result.deleted));
+                ui.label(if result.added == 0 && result.deleted == 0 {
+                    "No differences".into()
+                } else {
+                    format!("{} unchanged", result.unchanged)
                 });
-            }
-        } else {
-            ui.horizontal_wrapped(|ui| {
+            } else {
                 ui.colored_label(colors.added, "+ Added on left");
                 ui.colored_label(colors.deleted, "− Removed on right");
-                ui.label("Open or paste two texts, then Compare.");
-            });
-        }
+                ui.label("Edit either side to compare automatically.");
+            }
+        });
         if !self.message.is_empty() {
             design::notice(ui, design::colors(ui).danger, &self.message);
         }
@@ -259,161 +312,63 @@ impl TextDiff {
             }
         });
         ui.add_space(4.);
-        if self.comparison && self.result.is_some() {
-            self.comparison_ui(ui);
-        } else {
-            self.edit_ui(ui);
-        }
+        self.editors_ui(ui);
     }
 
-    fn edit_ui(&mut self, ui: &mut egui::Ui) {
-        let mut changed = false;
-        let height = ui.available_height().max(60.);
-        ui.add_enabled_ui(!self.job.busy(), |ui| {
-            ui.columns(2, |columns| {
-                for (side, column) in columns.iter_mut().enumerate() {
-                    let width = column.available_width();
-                    let text = if side == 0 {
-                        &mut self.compare
-                    } else {
-                        &mut self.original
-                    };
-                    egui::ScrollArea::both()
-                        .id_salt(("text-diff-edit", side))
-                        .auto_shrink([false, false])
-                        .max_height(height)
-                        .show(column, |ui| {
-                            let mut layouter = |ui: &egui::Ui, text: &str, _: f32| {
-                                ui.fonts(|fonts| {
-                                    fonts.layout_job(egui::text::LayoutJob::simple(
-                                        text.into(),
-                                        FontId::monospace(14.),
-                                        design::colors(ui).text,
-                                        f32::INFINITY,
-                                    ))
-                                })
-                            };
-                            changed |= ui
-                                .add(
-                                    egui::TextEdit::multiline(text)
-                                        .id_salt(("text-diff-source", side))
-                                        .code_editor()
-                                        .desired_width(width)
-                                        .min_size(egui::vec2(width, height))
-                                        .hint_text(if side == 0 {
-                                            "Compared text"
-                                        } else {
-                                            "Original text"
-                                        })
-                                        .layouter(&mut layouter),
-                                )
-                                .changed();
-                        });
-                }
-            });
-        });
-        if changed {
-            self.invalidate();
-        }
-    }
-
-    fn comparison_ui(&mut self, ui: &mut egui::Ui) {
-        let result = self.result.as_ref().unwrap();
-        let font = FontId::monospace(14.);
-        let space_width = ui.fonts(|fonts| fonts.glyph_width(&font, ' '));
-        let digits = result.rows.len().to_string().len().max(3);
-        let gutter = (digits + 3) as f32 * space_width;
-        let widths = *self.widths.get_or_insert_with(|| {
-            let mut widths = [0_f32; 2];
-            ui.fonts(|fonts| {
-                for row in &result.rows {
-                    for (side, line) in [row.compare.as_ref(), row.original.as_ref()]
-                        .into_iter()
-                        .enumerate()
-                    {
-                        if let Some(line) = line {
-                            let text = display_line(&line.text);
-                            let width: f32 =
-                                text.chars().map(|ch| fonts.glyph_width(&font, ch)).sum();
-                            widths[side] = widths[side].max(width + 16.);
-                            if !line.has_newline {
-                                widths[side] = widths[side].max(
-                                    fonts
-                                        .layout_no_wrap(
-                                            NOTE.into(),
-                                            FontId::monospace(12.),
-                                            Color32::WHITE,
-                                        )
-                                        .size()
-                                        .x
-                                        + 16.,
-                                );
-                            }
-                        }
-                    }
-                }
-            });
-            widths
-        });
+    fn editors_ui(&mut self, ui: &mut egui::Ui) {
         let bar_height = ui.spacing().scroll.allocated_width().max(16.) + 4.;
         let height = (ui.available_height() - bar_height - 4.).max(60.);
-        let canvas_rect = Rect::from_min_size(
+        let canvas = Rect::from_min_size(
             ui.next_widget_position(),
             egui::vec2(ui.available_width(), height),
         );
-        let pane_width = (canvas_rect.width() - ui.spacing().item_spacing.x) / 2.;
-        // A shared vertical viewport guarantees both panes always show the same rows.
-        // Horizontal wheel input and the two bottom scrollbars remain independent.
+        let pane_width = (canvas.width() - ui.spacing().item_spacing.x) / 2.;
+        let digits = self
+            .line_counts
+            .into_iter()
+            .max()
+            .unwrap_or(1)
+            .max(1)
+            .to_string()
+            .len()
+            .max(3);
+        let gutter =
+            ui.fonts(|fonts| fonts.glyph_width(&FontId::monospace(14.), ' ')) * (digits + 3) as f32;
         ui.input_mut(|input| {
             if let Some(pointer) = input
                 .pointer
                 .hover_pos()
-                .filter(|pos| canvas_rect.contains(*pos))
+                .filter(|pos| canvas.contains(*pos))
             {
-                let side = usize::from(pointer.x >= canvas_rect.center().x);
-                let max = (widths[side] + gutter - pane_width).max(0.);
+                let side = usize::from(pointer.x >= canvas.center().x);
+                let max = (self.widths[side] - pane_width).max(0.);
                 self.horizontal[side] =
                     (self.horizontal[side] - input.smooth_scroll_delta.x).clamp(0., max);
                 input.smooth_scroll_delta.x = 0.;
             }
         });
+        let mut changed = false;
         let viewport = ui
             .scope(|ui| {
                 ui.spacing_mut().item_spacing.y = 0.;
                 ui.style_mut().always_scroll_the_only_direction = false;
                 egui::ScrollArea::vertical()
-                    .id_salt(("text-diff-rows", self.revision))
+                    .id_salt("text-diff-rows")
                     .auto_shrink([false, false])
                     .max_height(height)
-                    .show_rows(ui, ROW_HEIGHT, self.view_rows.len(), |ui, range| {
+                    .show(ui, |ui| {
                         ui.columns(2, |columns| {
                             for (side, column) in columns.iter_mut().enumerate() {
-                                for index in range.clone() {
-                                    let view = self.view_rows[index];
-                                    let (row, note) = match view {
-                                        ViewRow::Line(row) => (&result.rows[row], false),
-                                        ViewRow::NewlineNote(row) => (&result.rows[row], true),
-                                    };
-                                    let line = if side == 0 {
-                                        row.compare.as_ref()
-                                    } else {
-                                        row.original.as_ref()
-                                    };
-                                    paint_cell(
-                                        column,
-                                        line,
-                                        row.changed,
-                                        note,
-                                        side,
-                                        gutter,
-                                        self.horizontal[side],
-                                    );
-                                }
+                                changed |= self.editor_pane(column, side, gutter, height);
                             }
                         });
                     })
             })
             .inner;
+        if changed {
+            self.invalidate();
+            ui.ctx().request_repaint_after(DEBOUNCE);
+        }
         ui.add_space(4.);
         ui.allocate_ui_with_layout(
             egui::vec2(viewport.inner_rect.width(), bar_height),
@@ -422,7 +377,7 @@ impl TextDiff {
                 ui.columns(2, |columns| {
                     for (side, column) in columns.iter_mut().enumerate() {
                         let output = egui::ScrollArea::horizontal()
-                            .id_salt(("text-diff-horizontal", self.revision, side))
+                            .id_salt(("text-diff-horizontal", side))
                             .horizontal_scroll_offset(self.horizontal[side])
                             .scroll_bar_visibility(
                                 egui::scroll_area::ScrollBarVisibility::AlwaysVisible,
@@ -430,16 +385,106 @@ impl TextDiff {
                             .auto_shrink([false, false])
                             .max_height(bar_height)
                             .show(column, |ui| {
-                                ui.allocate_space(egui::vec2(widths[side] + gutter, 1.));
+                                ui.allocate_space(egui::vec2(self.widths[side], 1.));
                             });
                         if self.horizontal[side] != output.state.offset.x {
                             self.horizontal[side] = output.state.offset.x;
                             column.ctx().request_repaint();
                         }
                     }
-                })
+                });
             },
         );
+    }
+
+    fn editor_pane(&mut self, ui: &mut egui::Ui, side: usize, gutter: f32, height: f32) -> bool {
+        let start = ui.next_widget_position();
+        let width = ui.available_width();
+        let code_width = (width - gutter).max(20.);
+        let pane_clip = ui.clip_rect().intersect(Rect::from_x_y_ranges(
+            start.x..=start.x + width,
+            f32::NEG_INFINITY..=f32::INFINITY,
+        ));
+        let code_clip = pane_clip.intersect(Rect::from_x_y_ranges(
+            start.x + gutter..=start.x + width,
+            f32::NEG_INFINITY..=f32::INFINITY,
+        ));
+        let decoration = ui.painter().add(egui::Shape::Noop);
+        let text = if side == 0 {
+            &mut self.compare
+        } else {
+            &mut self.original
+        };
+        let expected = egui::util::hash(text.as_str());
+        let plan = self.result.as_ref().map(|_| &self.plans[side]);
+        let revision = self.revision;
+        let cache = &mut self.layouts[side];
+        let mut layouter = |ui: &egui::Ui, text: &str, _: f32| {
+            editor_galley(
+                ui,
+                text,
+                plan.filter(|_| egui::util::hash(text) == expected),
+                cache,
+                revision,
+                side,
+            )
+        };
+        let mut child = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(Rect::from_min_size(
+                    start + egui::vec2(gutter - self.horizontal[side], 0.),
+                    egui::vec2(code_width, height),
+                ))
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+        );
+        child.set_clip_rect(code_clip);
+        let output = egui::TextEdit::multiline(text)
+            .id(editor_id(side))
+            .code_editor()
+            .frame(false)
+            .margin(egui::Margin::ZERO)
+            .desired_width(code_width)
+            .min_size(egui::vec2(code_width, height))
+            .hint_text(if side == 0 {
+                "Compared text"
+            } else {
+                "Original text"
+            })
+            .layouter(&mut layouter)
+            .show(&mut child);
+        let size = egui::vec2(width, output.response.rect.height());
+        ui.allocate_space(size);
+        self.widths[side] = output.galley.size().x + gutter + 16.;
+        let active_plan =
+            plan.filter(|_| egui::util::hash(output.galley.job.text.as_str()) == expected);
+        paint_editor(
+            ui,
+            &output,
+            Rect::from_min_size(start, size),
+            pane_clip,
+            active_plan,
+            side,
+            decoration,
+        );
+        if output.response.has_focus() && ui.input(|i| !i.events.is_empty()) {
+            if let Some(cursor) = &output.cursor_range {
+                let rect = output
+                    .galley
+                    .pos_from_cursor(&cursor.primary)
+                    .translate(output.galley_pos.to_vec2());
+                let shift = if rect.left() < code_clip.left() {
+                    rect.left() - code_clip.left()
+                } else {
+                    (rect.right() - code_clip.right() + 8.).max(0.)
+                };
+                if shift != 0. {
+                    self.horizontal[side] = (self.horizontal[side] + shift)
+                        .clamp(0., (self.widths[side] - width).max(0.));
+                    ui.ctx().request_repaint();
+                }
+            }
+        }
+        output.response.changed()
     }
 
     #[cfg(debug_assertions)]
@@ -449,89 +494,219 @@ impl TextDiff {
             let line = format!("Long line: {}\n", "Tiếng Việt · text diff · ".repeat(15));
             self.compare.insert_str(0, &line);
             self.original.insert_str(0, &line);
+            self.invalidate();
         }
         if !edit {
+            self.pending = None;
             self.accept(text_diff::compare(&self.compare, &self.original));
         }
     }
 }
 
-fn paint_cell(
-    ui: &mut egui::Ui,
-    line: Option<&DiffLine>,
-    changed: bool,
-    note: bool,
-    side: usize,
-    gutter: f32,
-    horizontal: f32,
-) {
-    let (rect, _) =
-        ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW_HEIGHT), Sense::hover());
-    let colors = design::colors(ui);
+fn editor_id(side: usize) -> egui::Id {
+    egui::Id::new(("text-diff-source", side))
+}
+
+fn editor_job(ui: &egui::Ui, source: &str, plan: Option<&PanePlan>, side: usize) -> LayoutJob {
+    let palette = design::colors(ui);
     let diff = diff_colors(ui.visuals().dark_mode);
-    let painter = ui.painter().with_clip_rect(ui.clip_rect().intersect(rect));
-    let (color, background) = if line.is_some() && changed {
-        if side == 0 {
-            (diff.added, diff.added_bg)
-        } else {
-            (diff.deleted, diff.deleted_bg)
+    let mut job = LayoutJob::default();
+    job.wrap.max_width = f32::INFINITY;
+    let base = TextFormat {
+        font_id: FontId::monospace(14.),
+        line_height: Some(ROW_HEIGHT),
+        color: palette.text,
+        ..Default::default()
+    };
+    if let Some(plan) = plan.filter(|_| !source.is_empty()) {
+        for (index, line) in source.split_inclusive('\n').enumerate() {
+            let style = &plan.lines[index];
+            let format = TextFormat {
+                color: if style.changed {
+                    if side == 0 {
+                        diff.added
+                    } else {
+                        diff.deleted
+                    }
+                } else {
+                    palette.text
+                },
+                ..base.clone()
+            };
+            let mark = TextFormat {
+                background: if side == 0 {
+                    diff.added_mark
+                } else {
+                    diff.deleted_mark
+                },
+                ..format.clone()
+            };
+            let mut from = 0;
+            for range in &style.changes {
+                job.append(&line[from..range.start], 0., format.clone());
+                job.append(&line[range.clone()], 0., mark.clone());
+                from = range.end;
+            }
+            job.append(&line[from..], 0., format);
         }
     } else {
-        (
-            colors.text,
-            if line.is_some() {
-                colors.surface
+        job.append(source, 0., base);
+    }
+    job
+}
+
+// Add visual space for missing lines without inserting characters into either source.
+// Cursor, selection, paste and undo still use the real text's character indices.
+fn align_galley(base: &Arc<egui::Galley>, plan: &PanePlan) -> Arc<egui::Galley> {
+    let mut galley = (**base).clone();
+    let mut bounds = Rect::NOTHING;
+    for (index, row) in galley.rows.iter_mut().enumerate() {
+        let slot = plan.lines.get(index).map_or(
+            if base.job.text.is_empty() {
+                0
             } else {
-                colors.surface_raised
+                plan.rows
             },
-        )
-    };
-    painter.rect_filled(rect, 0., background);
-    painter.vline(
-        rect.right() - 1.,
-        rect.y_range(),
-        egui::Stroke::new(1_f32, colors.border),
-    );
-    let Some(line) = line else {
-        return;
-    };
-    let code_rect = Rect::from_min_max(egui::pos2(rect.left() + gutter, rect.top()), rect.max);
-    let code = painter.with_clip_rect(painter.clip_rect().intersect(code_rect));
-    if note {
-        if !line.has_newline {
-            code.text(
-                egui::pos2(code_rect.left() - horizontal, rect.top() + 3.),
-                egui::Align2::LEFT_TOP,
-                NOTE,
-                FontId::monospace(12.),
-                color,
-            );
+            |style| style.row,
+        );
+        let delta = egui::vec2(0., slot as f32 * ROW_HEIGHT - row.rect.top());
+        row.rect = row.rect.translate(delta);
+        row.visuals.mesh.translate(delta);
+        row.visuals.mesh_bounds = row.visuals.mesh_bounds.translate(delta);
+        for glyph in &mut row.glyphs {
+            glyph.pos += delta;
         }
-    } else {
+        bounds = bounds.union(row.visuals.mesh_bounds);
+    }
+    galley.mesh_bounds = bounds;
+    galley.rect.max.y = galley
+        .rows
+        .last()
+        .map_or(ROW_HEIGHT, |row| row.rect.bottom())
+        .max((plan.rows + 1) as f32 * ROW_HEIGHT);
+    Arc::new(galley)
+}
+
+fn editor_galley(
+    ui: &egui::Ui,
+    text: &str,
+    plan: Option<&PanePlan>,
+    cache: &mut Option<LayoutCache>,
+    revision: u64,
+    side: usize,
+) -> Arc<egui::Galley> {
+    let key = (
+        egui::util::hash(text),
+        revision,
+        ui.visuals().dark_mode,
+        plan.is_some(),
+    );
+    if cache.as_ref().is_none_or(|cache| cache.key != key) {
+        let job = editor_job(ui, text, plan, side);
+        let base = ui.fonts(|fonts| fonts.layout_job(job.clone()));
+        let galley = plan.map_or_else(|| base.clone(), |plan| align_galley(&base, plan));
+        *cache = Some(LayoutCache {
+            key,
+            job,
+            base,
+            galley,
+        });
+    }
+    let cache = cache.as_mut().unwrap();
+    // Fonts returns a new base when its atlas or scale changes; never retain stale UVs.
+    let base = ui.fonts(|fonts| fonts.layout_job(cache.job.clone()));
+    if !Arc::ptr_eq(&base, &cache.base) {
+        cache.galley = plan.map_or_else(|| base.clone(), |plan| align_galley(&base, plan));
+        cache.base = base;
+    }
+    cache.galley.clone()
+}
+
+fn paint_editor(
+    ui: &egui::Ui,
+    output: &egui::text_edit::TextEditOutput,
+    rect: Rect,
+    clip: Rect,
+    plan: Option<&PanePlan>,
+    side: usize,
+    decoration: egui::layers::ShapeIdx,
+) {
+    let palette = design::colors(ui);
+    let diff = diff_colors(ui.visuals().dark_mode);
+    let painter = ui.painter().with_clip_rect(clip);
+    let mut backgrounds = vec![egui::Shape::rect_filled(
+        rect,
+        0.,
+        if plan.is_some() {
+            palette.surface_raised
+        } else {
+            palette.surface
+        },
+    )];
+    let rows = &output.galley.rows;
+    let top = rows
+        .partition_point(|row| output.galley_pos.y + row.rect.bottom() + ROW_HEIGHT < clip.top());
+    let end = rows.partition_point(|row| output.galley_pos.y + row.rect.top() < clip.bottom());
+    for (index, row) in rows.iter().enumerate().take(end).skip(top) {
+        let style = plan.and_then(|plan| plan.lines.get(index));
+        let y = output.galley_pos.y + row.rect.top();
+        let row_rect = Rect::from_min_size(
+            egui::pos2(rect.left(), y),
+            egui::vec2(rect.width(), ROW_HEIGHT),
+        );
+        let changed = style.is_some_and(|style| style.changed);
+        let (color, background) = if changed {
+            if side == 0 {
+                (diff.added, diff.added_bg)
+            } else {
+                (diff.deleted, diff.deleted_bg)
+            }
+        } else {
+            (palette.text, palette.surface)
+        };
+        backgrounds.push(egui::Shape::rect_filled(row_rect, 0., background));
+        let code_left = output.text_clip_rect.left().max(rect.left());
         painter.text(
-            egui::pos2(rect.left() + gutter - 24., rect.top() + 1.),
+            egui::pos2(code_left - 24., y + 1.),
             egui::Align2::RIGHT_TOP,
-            line.number.to_string(),
+            (index + 1).to_string(),
             FontId::monospace(14.),
-            colors.muted,
+            palette.muted,
         );
         if changed {
             painter.text(
-                egui::pos2(rect.left() + gutter - 18., rect.top() + 1.),
+                egui::pos2(code_left - 18., y + 1.),
                 egui::Align2::LEFT_TOP,
                 if side == 0 { "+" } else { "−" },
                 FontId::monospace(14.),
                 color,
             );
         }
-        code.text(
-            egui::pos2(code_rect.left() - horizontal, rect.top() + 1.),
-            egui::Align2::LEFT_TOP,
-            display_line(&line.text),
-            FontId::monospace(14.),
-            color,
-        );
+        if style.is_some_and(|style| style.missing_newline) {
+            let note_y = y + ROW_HEIGHT;
+            let note_rect = Rect::from_min_size(
+                egui::pos2(rect.left(), note_y),
+                egui::vec2(rect.width(), ROW_HEIGHT),
+            );
+            backgrounds.push(egui::Shape::rect_filled(note_rect, 0., background));
+            painter
+                .with_clip_rect(output.text_clip_rect.intersect(clip))
+                .text(
+                    egui::pos2(output.galley_pos.x, note_y + 3.),
+                    egui::Align2::LEFT_TOP,
+                    NOTE,
+                    FontId::monospace(12.),
+                    color,
+                );
+        }
     }
+    ui.painter().set(decoration, egui::Shape::Vec(backgrounds));
+    painter.rect_stroke(
+        rect,
+        0.,
+        egui::Stroke::new(1_f32, palette.border),
+        egui::StrokeKind::Inside,
+    );
 }
 
 #[cfg(test)]
@@ -544,25 +719,52 @@ mod tests {
         events: Vec<egui::Event>,
         width: f32,
     ) -> egui::FullOutput {
+        let time = ctx.input(|input| input.time) + 0.1;
         ctx.run(
             egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(
                     egui::Pos2::ZERO,
                     egui::vec2(width, 580.),
                 )),
+                time: Some(time),
                 events,
                 ..Default::default()
             },
             |ctx| app.show_shell(ctx),
         )
     }
-
-    fn click(
-        ctx: &egui::Context,
-        app: &mut DevKits,
-        point: egui::Pos2,
-        width: f32,
-    ) -> egui::FullOutput {
+    fn app_with_diff(left: &str, right: &str) -> DevKits {
+        let mut app = DevKits {
+            tool: Tool::TextDiff,
+            ..Default::default()
+        };
+        app.text_diff.compare = left.into();
+        app.text_diff.original = right.into();
+        app.text_diff.accept(text_diff::compare(left, right));
+        app
+    }
+    fn sources(
+        output: &egui::FullOutput,
+        source: &str,
+    ) -> Vec<(egui::Pos2, Arc<egui::Galley>, Rect)> {
+        output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.job.text == source => {
+                    Some((text.pos, text.galley.clone(), shape.clip_rect))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+    fn labels(output: &egui::FullOutput, label: &str) -> Vec<egui::Pos2> {
+        sources(output, label)
+            .into_iter()
+            .map(|(position, galley, _)| position + galley.size() / 2.)
+            .collect()
+    }
+    fn click(ctx: &egui::Context, app: &mut DevKits, point: egui::Pos2) -> egui::FullOutput {
         let _ = frame(
             ctx,
             app,
@@ -575,7 +777,7 @@ mod tests {
                     modifiers: Default::default(),
                 },
             ],
-            width,
+            850.,
         );
         frame(
             ctx,
@@ -586,177 +788,294 @@ mod tests {
                 pressed: false,
                 modifiers: Default::default(),
             }],
-            width,
+            850.,
         )
     }
-
-    fn label_positions(output: &egui::FullOutput, label: &str) -> Vec<egui::Pos2> {
-        output
-            .shapes
-            .iter()
-            .filter_map(|shape| match &shape.shape {
-                egui::Shape::Text(text) if text.galley.job.text == label => {
-                    Some(text.pos + text.galley.size() / 2.)
-                }
-                _ => None,
-            })
-            .collect()
+    fn cursor_at(ctx: &egui::Context, side: usize, index: usize) {
+        let id = editor_id(side);
+        ctx.memory_mut(|memory| memory.request_focus(id));
+        let mut state = egui::TextEdit::load_state(ctx, id).unwrap();
+        state
+            .cursor
+            .set_char_range(Some(egui::text::CCursorRange::one(
+                egui::text::CCursor::new(index),
+            )));
+        state.store(ctx, id);
+    }
+    fn finish(diff: &mut TextDiff, ctx: &egui::Context, now: Instant) {
+        for _ in 0..3000 {
+            diff.poll_at(ctx, now);
+            if !diff.job.busy() && diff.pending.is_none() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        panic!("Comparison did not finish");
+    }
+    fn has_background(shape: &egui::Shape, color: Color32, position: egui::Pos2) -> bool {
+        match shape {
+            egui::Shape::Rect(rect) => rect.fill == color && rect.rect.contains(position),
+            egui::Shape::Vec(shapes) => shapes
+                .iter()
+                .any(|shape| has_background(shape, color, position)),
+            _ => false,
+        }
     }
 
     #[test]
-    fn render_places_green_additions_left_and_red_removals_right_in_both_themes() {
+    fn auto_comparison_waits_500ms_after_the_latest_edit_on_either_side() {
+        let ctx = egui::Context::default();
+        let mut diff = TextDiff::default();
+        let now = Instant::now();
+        diff.compare = "first".into();
+        diff.invalidate_at(now);
+        diff.poll_at(&ctx, now + Duration::from_millis(499));
+        assert!(!diff.job.busy() && diff.result.is_none());
+        diff.original = "latest".into();
+        diff.invalidate_at(now + Duration::from_millis(250));
+        diff.poll_at(&ctx, now + Duration::from_millis(500));
+        assert!(!diff.job.busy());
+        diff.poll_at(&ctx, now + Duration::from_millis(749));
+        assert!(!diff.job.busy());
+        diff.poll_at(&ctx, now + Duration::from_millis(750));
+        assert!(diff.job.busy() && diff.pending.is_none());
+        finish(&mut diff, &ctx, now + Duration::from_millis(750));
+        assert_eq!(
+            diff.result.as_ref().unwrap(),
+            &text_diff::compare("first", "latest").unwrap()
+        );
+    }
+
+    #[test]
+    fn edits_remain_enabled_while_busy_and_obsolete_results_never_replace_newer_sources() {
+        let ctx = egui::Context::default();
+        let mut app = app_with_diff("left", "right");
+        let _ = frame(&ctx, &mut app, vec![], 850.);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let stale = text_diff::compare("obsolete", "old").unwrap();
+        app.text_diff.job_revision = Some(app.text_diff.revision);
+        let cancel = Arc::new(AtomicBool::new(false));
+        app.text_diff.cancel = Some(cancel.clone());
+        app.text_diff.job.start(move || {
+            receiver.recv().map_err(|e| e.to_string())?;
+            Ok(stale)
+        });
+        cursor_at(&ctx, 0, 4);
+        let _ = frame(
+            &ctx,
+            &mut app,
+            vec![egui::Event::Text(" edited".into())],
+            850.,
+        );
+        assert_eq!(app.text_diff.compare, "left edited");
+        assert!(cancel.load(Ordering::Relaxed));
+        cursor_at(&ctx, 1, 5);
+        let _ = frame(
+            &ctx,
+            &mut app,
+            vec![egui::Event::Text(" edited".into())],
+            850.,
+        );
+        assert_eq!(app.text_diff.original, "right edited");
+        app.text_diff.replace(0, "latest\r\n".into());
+        app.text_diff.replace(1, "latest\r\n".into());
+        let due = app.text_diff.pending.unwrap();
+        sender.send(()).unwrap();
+        for _ in 0..3000 {
+            app.text_diff.poll_at(&ctx, due);
+            if let Some(result) = &app.text_diff.result {
+                assert_eq!((result.added, result.deleted, result.unchanged), (0, 0, 1));
+            }
+            if !app.text_diff.job.busy() && app.text_diff.pending.is_none() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(app.text_diff.result.is_some());
+        assert_eq!(app.text_diff.compare, "latest\r\n");
+        assert_eq!(app.text_diff.original, "latest\r\n");
+    }
+
+    #[test]
+    fn clear_cancels_inflight_work_and_keeps_the_two_inputs_empty() {
+        let ctx = egui::Context::default();
+        let mut diff = TextDiff::default();
+        diff.example();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        diff.job_revision = Some(diff.revision);
+        let stale = text_diff::compare(&diff.compare, &diff.original).unwrap();
+        diff.job.start(move || {
+            receiver.recv().map_err(|e| e.to_string())?;
+            Ok(stale)
+        });
+        diff.clear();
+        sender.send(()).unwrap();
+        finish(&mut diff, &ctx, Instant::now());
+        assert!(diff.compare.is_empty() && diff.original.is_empty());
+        assert!(diff.result.as_ref().unwrap().rows.is_empty());
+    }
+
+    #[test]
+    fn oversized_imports_keep_the_existing_sources_and_comparison() {
+        let mut diff = TextDiff::default();
+        diff.example();
+        diff.accept(text_diff::compare(&diff.compare, &diff.original));
+        let originals = (diff.compare.clone(), diff.original.clone());
+        diff.replace(0, "x".repeat(text_diff::MAX_TEXT + 1));
+        assert_eq!(
+            (&diff.compare, &diff.original),
+            (&originals.0, &originals.1)
+        );
+        assert!(diff.result.is_some() && diff.message.contains("2 MiB"));
+    }
+
+    #[test]
+    fn line_and_character_colors_render_in_both_themes_and_pane_sizes() {
+        let left = "port = 3001\nshared\n";
+        let right = "port = 3000\nshared\n";
         for theme in [egui::Theme::Light, egui::Theme::Dark] {
             for width in [850., 1000.] {
                 let ctx = egui::Context::default();
                 ctx.set_theme(theme);
-                let mut app = DevKits {
-                    tool: Tool::TextDiff,
-                    ..Default::default()
-                };
-                app.text_diff.compare = "shared\nnew\n".into();
-                app.text_diff.original = "shared\nold\n".into();
-                app.text_diff.accept(text_diff::compare(
-                    &app.text_diff.compare,
-                    &app.text_diff.original,
-                ));
+                let mut app = app_with_diff(left, right);
                 let output = frame(&ctx, &mut app, vec![], width);
                 let colors = diff_colors(theme == egui::Theme::Dark);
                 let mut positions = Vec::new();
-                for (label, color, background) in [
-                    ("new", colors.added, colors.added_bg),
-                    ("old", colors.deleted, colors.deleted_bg),
+                for (source, mark, color, background, strong) in [
+                    (left, "1", colors.added, colors.added_bg, colors.added_mark),
+                    (
+                        right,
+                        "0",
+                        colors.deleted,
+                        colors.deleted_bg,
+                        colors.deleted_mark,
+                    ),
                 ] {
-                    let shape = output
-                        .shapes
+                    let (position, galley, _) = sources(&output, source).remove(0);
+                    let marked: Vec<_> = galley
+                        .job
+                        .sections
                         .iter()
-                        .find_map(|shape| match &shape.shape {
-                            egui::Shape::Text(text) if text.galley.job.text == label => Some(text),
-                            _ => None,
-                        })
-                        .unwrap();
-                    assert_eq!(shape.galley.job.sections[0].format.color, color);
-                    positions.push(shape.pos);
-                    assert!(output.shapes.iter().any(|paint| matches!(
-                        &paint.shape, egui::Shape::Rect(rect) if rect.fill == background && rect.rect.contains(shape.pos)
+                        .filter(|section| section.format.background == strong)
+                        .map(|section| &galley.job.text[section.byte_range.clone()])
+                        .collect();
+                    assert_eq!(marked, vec![mark]);
+                    assert_eq!(galley.job.sections[0].format.color, color);
+                    assert!(output.shapes.iter().any(|shape| has_background(
+                        &shape.shape,
+                        background,
+                        position
                     )));
+                    positions.push(position);
                 }
                 assert!(positions[0].x < positions[1].x);
                 assert_eq!(positions[0].y, positions[1].y);
-                assert!(
-                    label_positions(&output, "Compare — Left")[0].x
-                        < label_positions(&output, "Original — Right")[0].x
-                );
-                assert!(
-                    label_positions(&output, "+").len() == 1
-                        && label_positions(&output, "−").len() == 1
-                );
+                assert_eq!(labels(&output, "+").len(), 1);
+                assert_eq!(labels(&output, "−").len(), 1);
             }
         }
     }
 
     #[test]
-    fn import_limit_edit_clear_and_busy_state_preserve_sources() {
-        let mut diff = TextDiff::default();
-        diff.example();
-        let sources = (diff.compare.clone(), diff.original.clone());
-        diff.accept(text_diff::compare(&diff.compare, &diff.original));
-        diff.replace(0, "x".repeat(text_diff::MAX_TEXT + 1));
-        assert_eq!((&diff.compare, &diff.original), (&sources.0, &sources.1));
-        assert!(diff.result.is_some());
-        assert!(diff.message.contains("2 MiB"));
-        diff.replace(0, "edited".into());
-        assert!(diff.result.is_none() && !diff.comparison && diff.message.is_empty());
-
-        let (sender, receiver) = std::sync::mpsc::channel();
-        diff.job.start(move || {
-            receiver.recv().unwrap();
-            Ok(DiffResult::default())
-        });
-        diff.replace(0, "forbidden".into());
-        diff.clear();
-        diff.example();
-        assert_eq!(diff.compare, "edited");
-        assert_eq!(diff.original, sources.1);
-        sender.send(()).unwrap();
+    fn aligned_gaps_preserve_real_cursor_indices_unicode_edits_and_undo() {
         let ctx = egui::Context::default();
-        for _ in 0..1000 {
-            diff.poll(&ctx);
-            if !diff.job.busy() {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        }
-        assert!(!diff.job.busy());
-        diff.clear();
-        assert!(diff.compare.is_empty() && diff.original.is_empty() && diff.result.is_none());
-    }
-
-    #[test]
-    fn copy_keeps_exact_crlf_source_and_edit_button_returns_to_two_inputs() {
-        let ctx = egui::Context::default();
-        let mut app = DevKits {
-            tool: Tool::TextDiff,
-            ..Default::default()
-        };
-        app.text_diff.compare = "left\r\n".into();
-        app.text_diff.original = "right\r\n".into();
-        app.text_diff.accept(text_diff::compare(
-            &app.text_diff.compare,
-            &app.text_diff.original,
-        ));
+        let left = "new\nshared\nleft\r\n";
+        let right = "shared\nright\r\n";
+        let mut app = app_with_diff(left, right);
         let output = frame(&ctx, &mut app, vec![], 850.);
-        let copies = label_positions(&output, "Copy");
+        let (_, left_galley, _) = sources(&output, left).remove(0);
+        let (_, right_galley, _) = sources(&output, right).remove(0);
+        assert_eq!(
+            left_galley.rows[1].rect.top(),
+            right_galley.rows[0].rect.top()
+        );
+        assert_eq!(left_galley.job.text, left);
+        assert_eq!(right_galley.job.text, right);
+        cursor_at(&ctx, 1, 0);
+        let _ = frame(&ctx, &mut app, vec![egui::Event::Text("ệ🙂".into())], 850.);
+        assert_eq!(app.text_diff.original, format!("ệ🙂{right}"));
+        assert_eq!(app.text_diff.compare, left);
+        let state = egui::TextEdit::load_state(&ctx, editor_id(1)).unwrap();
+        assert_eq!(state.cursor.char_range().unwrap().primary.index, 2);
+        let _ = frame(
+            &ctx,
+            &mut app,
+            vec![egui::Event::Key {
+                key: egui::Key::Z,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::COMMAND,
+            }],
+            850.,
+        );
+        assert_eq!(app.text_diff.original, right);
+        assert_eq!(app.text_diff.compare, left);
+    }
+
+    #[test]
+    fn copy_retains_crlf_and_both_panes_stay_editable_after_comparing_and_navigation() {
+        let ctx = egui::Context::default();
+        let mut app = app_with_diff("left\r\n", "right\r\n");
+        let output = frame(&ctx, &mut app, vec![], 850.);
+        let copies = labels(&output, "Copy");
         assert_eq!(copies.len(), 2);
-        let copied = click(&ctx, &mut app, copies[0], 850.);
-        assert!(copied
-            .platform_output
-            .commands
-            .iter()
-            .any(|command| matches!(command,
-                egui::OutputCommand::CopyText(text) if text == "left\r\n"
-            )));
-        let edit = label_positions(&copied, "Edit")[0];
-        let _ = click(&ctx, &mut app, edit, 850.);
-        assert!(!app.text_diff.comparison);
-        assert_eq!(app.text_diff.compare, "left\r\n");
-        assert_eq!(app.text_diff.original, "right\r\n");
+        let output = click(&ctx, &mut app, copies[0]);
+        assert!(output.platform_output.commands.iter().any(
+            |command| matches!(command, egui::OutputCommand::CopyText(text) if text == "left\r\n")
+        ));
         app.tool = Tool::Json;
         let _ = frame(&ctx, &mut app, vec![], 850.);
         app.tool = Tool::TextDiff;
         let _ = frame(&ctx, &mut app, vec![], 850.);
-        assert_eq!(app.text_diff.compare, "left\r\n");
+        cursor_at(&ctx, 0, 0);
+        let _ = frame(&ctx, &mut app, vec![egui::Event::Text("new ".into())], 850.);
+        cursor_at(&ctx, 1, 0);
+        let _ = frame(&ctx, &mut app, vec![egui::Event::Text("old ".into())], 850.);
+        assert_eq!(app.text_diff.compare, "new left\r\n");
+        assert_eq!(app.text_diff.original, "old right\r\n");
     }
 
     #[test]
-    fn newline_notes_control_characters_and_shared_virtual_rows_are_visible() {
-        assert_eq!(display_line("a\r\tb"), "a\\r b");
+    fn final_newline_and_lone_carriage_return_remain_explicit() {
         let ctx = egui::Context::default();
-        let mut app = DevKits {
-            tool: Tool::TextDiff,
-            ..Default::default()
-        };
-        app.text_diff.compare = "a\rb".into();
-        app.text_diff.original = "ab\n".into();
-        app.text_diff.accept(text_diff::compare(
-            &app.text_diff.compare,
-            &app.text_diff.original,
-        ));
+        let mut app = app_with_diff("a\rb", "ab\n");
         let output = frame(&ctx, &mut app, vec![], 850.);
-        assert_eq!(label_positions(&output, NOTE).len(), 1);
-        assert_eq!(label_positions(&output, "a\\rb").len(), 1);
+        assert_eq!(labels(&output, NOTE).len(), 1);
+        assert_eq!(labels(&output, "Contains \\r").len(), 1);
+        assert_eq!(sources(&output, "a\rb")[0].1.job.text, "a\rb");
+    }
 
-        let rows: String = (0..1000).map(|n| format!("row {n}\n")).collect();
-        app.text_diff.compare = rows.clone();
-        app.text_diff.original = rows;
-        app.text_diff.invalidate();
-        app.text_diff.accept(text_diff::compare(
-            &app.text_diff.compare,
-            &app.text_diff.original,
-        ));
+    #[test]
+    fn vertical_scroll_is_shared_and_horizontal_scroll_is_independent() {
+        let ctx = egui::Context::default();
+        let text = (0..1000)
+            .map(|n| format!("row {n}: {}\n", "long ".repeat(40)))
+            .collect::<String>();
+        let mut app = app_with_diff(&text, &text);
         let output = frame(&ctx, &mut app, vec![], 850.);
-        assert_eq!(label_positions(&output, "row 0").len(), 2);
-        assert!(label_positions(&output, "row 999").is_empty());
-        let hover = label_positions(&output, "row 0")[0];
+        let before = sources(&output, &text);
+        assert_eq!(before.len(), 2);
+        assert!(before[0].2.right() < before[1].2.left());
+        let hover = before[0].0 + egui::vec2(8., 8.);
+        let _ = frame(
+            &ctx,
+            &mut app,
+            vec![
+                egui::Event::PointerMoved(hover),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(-150., 0.),
+                    modifiers: Default::default(),
+                },
+            ],
+            850.,
+        );
+        let output = frame(&ctx, &mut app, vec![], 850.);
+        let horizontal = sources(&output, &text);
+        assert!(app.text_diff.horizontal[0] > 0. && app.text_diff.horizontal[1] == 0.);
+        assert!(horizontal[0].0.x < before[0].0.x);
+        assert_eq!(horizontal[1].0.x, before[1].0.x);
         let _ = frame(
             &ctx,
             &mut app,
@@ -771,73 +1090,20 @@ mod tests {
             850.,
         );
         let output = frame(&ctx, &mut app, vec![], 850.);
-        assert!(label_positions(&output, "row 0").is_empty());
-        let mut checked = 0;
-        for n in 1..1000 {
-            let positions = label_positions(&output, &format!("row {n}"));
-            if !positions.is_empty() {
-                assert_eq!(positions.len(), 2);
-                assert_eq!(positions[0].y, positions[1].y);
-                checked += 1;
-            }
+        let vertical = sources(&output, &text);
+        assert_eq!(vertical[0].0.y, vertical[1].0.y);
+        assert!(vertical[0].0.y < before[0].0.y);
+        for (position, galley, clip) in vertical {
+            let visible: Vec<_> = galley
+                .rows
+                .iter()
+                .enumerate()
+                .filter(|(_, row)| {
+                    position.y + row.rect.bottom() >= clip.top()
+                        && position.y + row.rect.top() < clip.bottom()
+                })
+                .collect();
+            assert!(visible[0].0 > 0 && visible.len() < 40);
         }
-        assert!(checked > 0 && checked < 40);
-    }
-
-    #[test]
-    fn long_lines_clip_to_their_side_and_horizontal_scrolling_is_independent() {
-        let ctx = egui::Context::default();
-        let mut app = DevKits {
-            tool: Tool::TextDiff,
-            ..Default::default()
-        };
-        let long = format!("Long {}", "text ".repeat(60));
-        app.text_diff.compare = format!("{long}\n");
-        app.text_diff.original = app.text_diff.compare.clone();
-        app.text_diff.accept(text_diff::compare(
-            &app.text_diff.compare,
-            &app.text_diff.original,
-        ));
-        let output = frame(&ctx, &mut app, vec![], 850.);
-        let texts: Vec<_> = output
-            .shapes
-            .iter()
-            .filter_map(|shape| match &shape.shape {
-                egui::Shape::Text(text) if text.galley.job.text == long => {
-                    Some((text.pos, shape.clip_rect))
-                }
-                _ => None,
-            })
-            .collect();
-        assert_eq!(texts.len(), 2);
-        assert!(texts[0].1.right() < texts[1].1.left());
-        let pointer = texts[0].0 + egui::vec2(5., 5.);
-        let _ = frame(
-            &ctx,
-            &mut app,
-            vec![
-                egui::Event::PointerMoved(pointer),
-                egui::Event::MouseWheel {
-                    unit: egui::MouseWheelUnit::Point,
-                    delta: egui::vec2(-150., 0.),
-                    modifiers: Default::default(),
-                },
-            ],
-            850.,
-        );
-        assert!(app.text_diff.horizontal[0] > 0.);
-        assert_eq!(app.text_diff.horizontal[1], 0.);
-        let output = frame(&ctx, &mut app, vec![], 850.);
-        let positions: Vec<_> = output
-            .shapes
-            .iter()
-            .filter_map(|shape| match &shape.shape {
-                egui::Shape::Text(text) if text.galley.job.text == long => Some(text.pos),
-                _ => None,
-            })
-            .collect();
-        assert!(positions[0].x < texts[0].0.x);
-        assert_eq!(positions[1].x, texts[1].0.x);
-        assert_eq!(positions[0].y, positions[1].y);
     }
 }
